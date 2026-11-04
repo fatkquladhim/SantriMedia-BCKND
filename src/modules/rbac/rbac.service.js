@@ -1,28 +1,36 @@
 import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
 import { NotificationService } from '../notifications/notifications.service.js';
-import { auditRbac, auditData, auditAdmin } from '../../shared/audit.js';
+import { auditRbac } from '../../shared/audit.js';
 
 const notificationService = new NotificationService();
 
 export class RbacService {
     async getUserPermissions(userId) {
-        const { data, error } = await supabaseAdmin
+        const { data: profile, error: profileError } = await supabaseAdmin
+            .from('profiles')
+            .select('id, full_name, email, base_role')
+            .eq('id', userId)
+            .single();
+        if (profileError) throw profileError;
+
+        const { data: permissions, error: permissionError } = await supabaseAdmin
             .from('user_permissions')
             .select(`
                 *,
                 granted_by_profile:granted_by(full_name)
             `)
             .eq('user_id', userId);
-        if (error) throw error;
+        if (permissionError) throw permissionError;
 
         // Fetch all divisi to map names in memory
-        const { data: divisi } = await supabaseAdmin.from('divisi').select('id, nama');
+        const { data: divisi, error: divisionError } = await supabaseAdmin.from('divisi').select('id, nama');
+        if (divisionError) throw divisionError;
 
         const divisiMap = new Map((divisi || []).map(d => [d.id, d.nama]));
 
         // Post-process to clarify which target it belongs to
-        return data.map(p => {
+        const dynamicPermissions = (permissions || []).map(p => {
             let targetName = null;
             if (p.permission === 'ketua_divisi') {
                 targetName = divisiMap.get(p.target_id) || null;
@@ -32,6 +40,8 @@ export class RbacService {
                 target_name: targetName
             };
         });
+
+        return { ...profile, dynamic_permissions: dynamicPermissions };
     }
 
     async grantPermission(userId, permission, grantedBy, targetId = null) {
@@ -146,34 +156,5 @@ export class RbacService {
 
         logger.info({ userId, role }, 'Base role updated');
         return data;
-    }
-
-    async getWhitelist() {
-        const { data, error } = await supabaseAdmin
-            .from('allowed_registrations')
-            .select('*')
-            .order('created_at', { ascending: false });
-        if (error) throw error;
-        return data;
-    }
-
-    async addToWhitelist(email) {
-        const { data, error } = await supabaseAdmin
-            .from('allowed_registrations')
-            .insert({ email })
-            .select()
-            .single();
-        if (error) throw error;
-        logger.info({ email }, 'Email added to whitelist');
-        return data;
-    }
-
-    async removeFromWhitelist(email) {
-        const { error } = await supabaseAdmin
-            .from('allowed_registrations')
-            .delete()
-            .eq('email', email);
-        if (error) throw error;
-        logger.info({ email }, 'Email removed from whitelist');
     }
 }

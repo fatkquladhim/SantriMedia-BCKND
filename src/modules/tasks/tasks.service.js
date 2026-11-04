@@ -1,11 +1,12 @@
 import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
 import { NotificationService } from '../../modules/notifications/notifications.service.js';
+import { AppError, ConflictError, NotFoundError } from '../../shared/errors.js';
 
 const notificationService = new NotificationService();
 
 export class TasksService {
-    async list({ offset, limit, status, assignedTo, divisiId, createdBy, userScope }) {
+    async list({ offset, limit, status, assignedTo, divisiId, createdBy }) {
         let query = supabaseAdmin
             .from('tasks')
             .select('*, assigned_user:assigned_to(id, full_name), creator:created_by(id, full_name), divisi:divisi_id(id, nama)', { count: 'exact' });
@@ -20,11 +21,6 @@ export class TasksService {
             }
         }
         if (assignedTo) query = query.eq('assigned_to', assignedTo);
-
-        // userScope: tampilkan tugas yang di-assign ke user ATAU tugas divisinya
-        if (userScope) {
-            query = query.or("assigned_to.eq." + userScope.userId + ",divisi_id.eq." + userScope.divisiId);
-        }
 
         if (divisiId) {
             if (Array.isArray(divisiId)) query = query.in('divisi_id', divisiId);
@@ -46,7 +42,19 @@ export class TasksService {
             .select('*, assigned_user:assigned_to(id, full_name, email), creator:created_by(id, full_name), divisi:divisi_id(id, nama)')
             .eq('id', id)
             .single();
+        if (error?.code === 'PGRST116') throw new NotFoundError('Task');
         if (error) throw error;
+        return data;
+    }
+
+    async getAssignee(id) {
+        const { data, error } = await supabaseAdmin
+            .from('profiles')
+            .select('id, divisi_id')
+            .eq('id', id)
+            .maybeSingle();
+        if (error) throw error;
+        if (!data) throw new NotFoundError('Pengguna penerima');
         return data;
     }
 
@@ -69,62 +77,37 @@ export class TasksService {
             }
         }
 
-        logger.info({ taskId: data.id }, 'Task created and notification sent');
+        logger.info({ taskId: data.id }, 'Task created');
         return data;
     }
 
     async updateStatus(id, status, userId) {
-        const update = { status, updated_at: new Date().toISOString() };
-        
-        // JIKA AMBIL TUGAS: Otomatis assign ke user yang mengambil
-        if (status === 'in_progress') {
-            const { data: currentTask } = await supabaseAdmin.from('tasks').select('assigned_to').eq('id', id).single();
-            if (currentTask && !currentTask.assigned_to) {
-                update.assigned_to = userId;
-            }
-        }
-
+        const currentTask = await this.getById(id);
         if (status === 'done') {
-            update.completed_at = new Date().toISOString();
-            
-            // LOGIKA POIN: Ambil data tugas terlebih dahulu
-            const { data: task, error: getError } = await supabaseAdmin
-                .from('tasks')
-                .select('assigned_to, poin')
-                .eq('id', id)
-                .single();
-            
-            if (!getError && task && task.assigned_to) {
-                // Tambah poin ke profil user
-                const { error: pError } = await supabaseAdmin.rpc('increment_user_points', {
-                    user_id: task.assigned_to,
-                    points_to_add: task.poin || 10
-                });
-
-                // Jika rpc belum ada, gunakan update manual (fallback)
-                if (pError) {
-                    const { data: profile } = await supabaseAdmin
-                        .from('profiles')
-                        .select('total_poin')
-                        .eq('id', task.assigned_to)
-                        .single();
-                    
-                    if (profile) {
-                        await supabaseAdmin
-                            .from('profiles')
-                            .update({ total_poin: (profile.total_poin || 0) + (task.poin || 10) })
-                            .eq('id', task.assigned_to);
-                    }
-                }
-                logger.info({ userId: task.assigned_to, points: task.poin }, 'Points credited to user');
+            const { data: completed, error } = await supabaseAdmin.rpc('complete_task_and_credit_points', {
+                p_task_id: id,
+            });
+            if (error) {
+                logger.error({ err: error, taskId: id }, 'Atomic task completion failed');
+                throw new AppError('Tugas gagal diselesaikan. Tidak ada poin yang ditambahkan; silakan coba kembali.', 500);
             }
-        }
 
-        const { data, error } = await supabaseAdmin.from('tasks').update(update).eq('id', id).select('*, assigned_user:assigned_to(full_name)').single();
-        if (error) throw error;
+            const result = Array.isArray(completed) ? completed[0] : completed;
+            if (!result) {
+                throw new ConflictError('Task tidak lagi dalam tahap review atau belum memiliki penerima.');
+            }
 
-        // Notify user if status is done (Reward)
-        if (status === 'done' && data.assigned_to) {
+            const data = {
+                id: result.task_id,
+                judul: result.task_title,
+                assigned_to: result.assignee_id,
+                poin: result.awarded_points,
+                status: result.task_status,
+                completed_at: result.finished_at,
+                updated_at: result.task_updated_at,
+                assigned_user: currentTask.assigned_user,
+            };
+
             try {
                 await notificationService.create({
                     userId: data.assigned_to,
@@ -133,8 +116,32 @@ export class TasksService {
                     type: 'success',
                     link: '/dashboard/tasks'
                 });
-            } catch (err) { logger.error(err); }
+            } catch (err) {
+                logger.error({ err, taskId: id, userId: data.assigned_to }, 'Failed to send task completion notification');
+            }
+
+            logger.info({ taskId: id, status, userId, points: data.poin }, 'Task status updated and points credited');
+            return data;
         }
+
+        const update = { status, updated_at: new Date().toISOString() };
+        if (status === 'in_progress' && !currentTask.assigned_to) update.assigned_to = userId;
+        if (status === 'in_progress' && currentTask.status === 'review') update.completed_at = null;
+
+        let query = supabaseAdmin
+            .from('tasks')
+            .update(update)
+            .eq('id', id)
+            .eq('status', currentTask.status);
+        if (status === 'in_progress' && !currentTask.assigned_to) {
+            query = query.is('assigned_to', null);
+        }
+
+        const { data, error } = await query
+            .select('*, assigned_user:assigned_to(full_name)')
+            .maybeSingle();
+        if (error) throw error;
+        if (!data) throw new ConflictError('Status tugas berubah bersamaan. Muat ulang lalu coba kembali.');
 
         logger.info({ taskId: id, status, userId }, 'Task status updated');
         return data;
@@ -165,8 +172,13 @@ export class TasksService {
         const { data, error } = await supabaseAdmin
             .from('tasks')
             .update(updateData)
-            .eq('id', id).eq('assigned_to', userId).select('*, assigned_user:assigned_to(full_name)').single();
+            .eq('id', id)
+            .eq('assigned_to', userId)
+            .eq('status', 'in_progress')
+            .select('*, assigned_user:assigned_to(full_name)')
+            .maybeSingle();
         if (error) throw error;
+        if (!data) throw new ConflictError('Tugas tidak sedang dikerjakan oleh Anda atau sudah berubah status.');
         return data;
     }
 }

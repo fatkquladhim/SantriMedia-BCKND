@@ -23,12 +23,14 @@ export const errorHandler = (err, req, res, _next) => {
         });
     }
 
-    // Supabase errors
+    // Supabase errors — detail constraint/kolom hanya boleh dilihat di dev,
+    // jangan sampai sampai ke klien produksi.
     if (err.code && err.message && err.details) {
+        const expose = process.env.NODE_ENV !== 'production';
         return res.status(400).json({
             success: false,
-            message: err.message,
-            errors: err.details,
+            message: expose ? err.message : 'Permintaan tidak dapat diproses.',
+            errors: expose ? err.details : undefined,
             timestamp: new Date().toISOString(),
         });
     }

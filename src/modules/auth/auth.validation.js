@@ -1,22 +1,38 @@
 import { body } from 'express-validator';
 
 export const registerValidation = [
-    body('email').isEmail().withMessage('Email tidak valid'),
-    body('password').isLength({ min: 6 }).withMessage('Password minimal 6 karakter'),
-    body('fullName').notEmpty().withMessage('Nama lengkap wajib diisi'),
+    body('email')
+        .isEmail()
+        .normalizeEmail({ gmail_remove_dots: false })
+        .withMessage('Email tidak valid'),
+    body('password')
+        .isLength({ min: 8, max: 72 })
+        .withMessage('Kata sandi minimal 8 karakter'),
 ];
 
 export const loginValidation = [
-    body('email').isEmail().withMessage('Email tidak valid'),
-    body('password').notEmpty().withMessage('Password wajib diisi'),
+    body('email')
+        .isEmail()
+        .normalizeEmail({ gmail_remove_dots: false })
+        .withMessage('Email tidak valid'),
+    body('password').notEmpty().withMessage('Kata sandi wajib diisi'),
 ];
 
 export const completeProfileValidation = [
-    body('divisi_id').isUUID().withMessage('Divisi ID harus UUID valid'),
-    body('asrama_id').isUUID().withMessage('Asrama ID harus UUID valid'),
-    body('alamat').notEmpty().withMessage('Alamat wajib diisi'),
+    body('full_name')
+        .trim()
+        .notEmpty()
+        .isLength({ min: 2, max: 120 })
+        .withMessage('Nama lengkap wajib diisi (2-120 karakter)'),
+    body('divisi_id')
+        .isUUID()
+        .withMessage('Divisi wajib dipilih'),
     body('no_hp')
-        .optional()
-        .matches(/^(\+62|62|0)[0-9]{8,13}$/)
-        .withMessage('Format nomor HP tidak valid (contoh: 08123456789)'),
+        .matches(/^\+?[0-9]{8,15}$/)
+        .withMessage('Nomor HP tidak valid (contoh: 08123456789)'),
+    body('alamat')
+        .trim()
+        .notEmpty()
+        .isLength({ min: 5, max: 300 })
+        .withMessage('Alamat wajib diisi (5-300 karakter)'),
 ];

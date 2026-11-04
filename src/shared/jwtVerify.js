@@ -5,13 +5,14 @@ import { logger } from './logger.js';
 // JWKS — fetched once, cached for 5 minutes
 let jwksCache = { jwks: null, fetchedAt: 0 };
 const JWKS_TTL_MS = 5 * 60 * 1000;
+const AUTH_ISSUER = `${env.supabase.url.replace(/\/+$/, '')}/auth/v1`;
 
 async function getJWKS() {
     const now = Date.now();
     if (jwksCache.jwks && now - jwksCache.fetchedAt < JWKS_TTL_MS) {
         return jwksCache.jwks;
     }
-    const jwksUrl = new URL(`${env.supabase.url}/.well-known/jwks.json`);
+    const jwksUrl = new URL(`${AUTH_ISSUER}/.well-known/jwks.json`);
     jwksCache = { jwks: createRemoteJWKSet(jwksUrl), fetchedAt: now };
     return jwksCache.jwks;
 }
@@ -25,8 +26,8 @@ export async function verifyJWT(token) {
     try {
         const jwks = await getJWKS();
         const { payload } = await jwtVerify(token, jwks, {
-            issuer: env.supabase.url,
-            audience: env.supabase.anonKey,
+            issuer: AUTH_ISSUER,
+            audience: 'authenticated',
         });
         return payload;
     } catch (localErr) {
@@ -35,7 +36,9 @@ export async function verifyJWT(token) {
         const { createClient } = await import('@supabase/supabase-js');
         const sbAdmin = createClient(env.supabase.url, env.supabase.serviceRoleKey);
         const { data: { user }, error } = await sbAdmin.auth.getUser(token);
-        if (error || !user) throw new Error(error?.message || 'User not found');
+        if (error || !user) {
+            throw new Error(error?.message || 'User not found', { cause: localErr });
+        }
         return {
             sub: user.id,
             email: user.email,

@@ -12,25 +12,22 @@ import rbacRoutes from './modules/rbac/rbac.routes.js';
 import tasksRoutes from './modules/tasks/tasks.routes.js';
 import izinRoutes from './modules/izin/izin.routes.js';
 import inventarisRoutes from './modules/inventaris/inventaris.routes.js';
-import evaluasiRoutes from './modules/evaluasi/evaluasi.routes.js';
 import gradingRoutes from './modules/grading/grading.routes.js';
 import divisiRoutes from './modules/divisi/divisi.routes.js';
-import asramaRoutes from './modules/asrama/asrama.routes.js';
 import aiRoutes from './modules/ai-agent/ai.routes.js';
 import uploadRoutes from './modules/upload/upload.routes.js';
 import searchRoutes from './modules/search/search.routes.js';
 import notificationsRoutes from './modules/notifications/notifications.routes.js';
 import staffAlatRoutes from './modules/staff-alat/staffAlat.routes.js';
+import registrationsRoutes from './modules/admin-registrations/registrations.routes.js';
 
 
 import { authGuard } from './middleware/authGuard.js';
+import { accountActive } from './middleware/accountActive.js';
 import { profileComplete } from './middleware/profileComplete.js';
 
 // CORS Allowlist with validation
-const allowedOrigins = (env.frontendUrl || 'http://localhost:3000')
-    .split(',')
-    .map(o => o.trim())
-    .filter(Boolean);
+const allowedOrigins = env.frontendOrigins;
 
 const corsOptions = {
     origin: (origin, callback) => {
@@ -38,10 +35,6 @@ const corsOptions = {
         if (!origin) return callback(null, true);
 
         if (allowedOrigins.includes(origin)) {
-            callback(null, true);
-        } else if (env.nodeEnv === 'production' && allowedOrigins.length === 0) {
-            // In production, if no frontendUrl is configured, allow all origins
-            // so the API doesn't break before env vars are set.
             callback(null, true);
         } else {
             callback(new Error(`CORS blocked: ${origin} not in allowlist`));
@@ -77,14 +70,14 @@ app.get('/info', (req, res) => {
             tasks: '/api/v1/tasks',
             izin: '/api/v1/izin',
             inventaris: '/api/v1/inventaris',
-            evaluasi: '/api/v1/evaluasi',
             grading: '/api/v1/grading',
             divisi: '/api/v1/divisi',
-            asrama: '/api/v1/asrama',
             ai: '/api/v1/ai',
             notifications: '/api/v1/notifications',
             upload: '/api/v1/upload',
             search: '/api/v1/search',
+            'staff-alat': '/api/v1/staff-alat',
+            'admin/registrations': '/api/v1/admin/registrations',
         }
     });
 });
@@ -99,21 +92,27 @@ app.get('/api/health', (req, res) => {
 });
 
 // ===== API Routes — v1 =====
+//
+// Urutan middleware: authGuard (verifikasi token) -> accountActive
+// (akun sudah disetujui admin?) -> profileComplete (profil lengkap?).
+// Modul auth dikecualikan karena harus tetap bisa diakses akun
+// yang belum disetujui.
 app.use('/api/v1/auth', authRoutes);
-app.use('/api/v1/users', usersRoutes);
-app.use('/api/v1/rbac', authGuard, profileComplete, rbacRoutes);
-app.use('/api/v1/tasks', authGuard, profileComplete, tasksRoutes);
-app.use('/api/v1/izin', authGuard, profileComplete, izinRoutes);
-app.use('/api/v1/inventaris', authGuard, profileComplete, inventarisRoutes);
-app.use('/api/v1/evaluasi', authGuard, profileComplete, evaluasiRoutes);
-app.use('/api/v1/grading', authGuard, profileComplete, gradingRoutes);
-app.use('/api/v1/divisi', authGuard, divisiRoutes);
-app.use('/api/v1/asrama', authGuard, asramaRoutes);
-app.use('/api/v1/ai', authGuard, profileComplete, aiRoutes);
-app.use('/api/v1/notifications', authGuard, profileComplete, notificationsRoutes);
-app.use('/api/v1/upload', authGuard, profileComplete, uploadRoutes);
-app.use('/api/v1/search', authGuard, profileComplete, searchRoutes);
-app.use('/api/v1/staff-alat', authGuard, profileComplete, staffAlatRoutes);
+app.use('/api/v1/admin/registrations', authGuard, accountActive, registrationsRoutes);
+app.use('/api/v1/users', authGuard, accountActive, usersRoutes);
+app.use('/api/v1/rbac', authGuard, accountActive, profileComplete, rbacRoutes);
+app.use('/api/v1/tasks', authGuard, accountActive, profileComplete, tasksRoutes);
+app.use('/api/v1/izin', authGuard, accountActive, profileComplete, izinRoutes);
+app.use('/api/v1/inventaris', authGuard, accountActive, profileComplete, inventarisRoutes);
+app.use('/api/v1/grading', authGuard, accountActive, profileComplete, gradingRoutes);
+app.use('/api/v1/divisi', authGuard, accountActive, divisiRoutes);
+app.use('/api/v1/ai', authGuard, accountActive, profileComplete, aiRoutes);
+app.use('/api/v1/notifications', authGuard, accountActive, profileComplete, notificationsRoutes);
+// Upload: avatar diizinkan saat onboarding (profil belum lengkap);
+// gate profileComplete dipasang per-route di upload.routes.js.
+app.use('/api/v1/upload', authGuard, accountActive, uploadRoutes);
+app.use('/api/v1/search', authGuard, accountActive, profileComplete, searchRoutes);
+app.use('/api/v1/staff-alat', authGuard, accountActive, profileComplete, staffAlatRoutes);
 
 
 // ===== 404 Handler =====

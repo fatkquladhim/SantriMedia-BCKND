@@ -1,6 +1,7 @@
 import cron from 'node-cron';
 import { logger } from '../shared/logger.js';
 import { StaffAlatService } from '../modules/staff-alat/staffAlat.service.js';
+import { InventarisService } from '../modules/inventaris/inventaris.service.js';
 
 /**
  * Initialize all background job schedules.
@@ -28,6 +29,11 @@ export function initScheduler() {
             await service.scanDeadlinesAndNotify();
         } catch (err) {
             logger.error({ err }, 'Staff-alat deadline scan failed');
+        }
+        try {
+            await new InventarisService().markOverduePeminjaman();
+        } catch (err) {
+            logger.error({ err }, 'Peminjaman overdue scan failed');
         }
     });
 

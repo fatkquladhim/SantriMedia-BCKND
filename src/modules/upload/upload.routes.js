@@ -2,6 +2,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import * as UploadController from './upload.controller.js';
 import { authGuard } from '../../middleware/authGuard.js';
+import { profileComplete } from '../../middleware/profileComplete.js';
 
 const router = Router();
 const upload = multer({ 
@@ -9,8 +10,9 @@ const upload = multer({
     limits: { fileSize: 10 * 1024 * 1024 } // Batas dinaikkan ke 10MB
 });
 
+// /avatar sengaja tanpa profileComplete — dipakai saat onboarding.
 router.post('/avatar', authGuard, upload.single('file'), UploadController.uploadAvatar);
-router.post('/evidence', authGuard, upload.single('file'), UploadController.uploadEvidence);
-router.post('/alat-image', authGuard, upload.single('file'), UploadController.uploadAlatImage);
+router.post('/evidence', authGuard, profileComplete, upload.single('file'), UploadController.uploadEvidence);
+router.post('/alat-image', authGuard, profileComplete, upload.single('file'), UploadController.uploadAlatImage);
 
 export default router;

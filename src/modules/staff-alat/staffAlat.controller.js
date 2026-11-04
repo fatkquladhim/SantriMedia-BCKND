@@ -1,7 +1,6 @@
 import { StaffAlatService } from './staffAlat.service.js';
 import { ApiResponse } from '../../shared/apiResponse.js';
 import { parsePagination } from '../../shared/pagination.js';
-import { NotFoundError } from '../../shared/errors.js';
 
 const staffAlatService = new StaffAlatService();
 
@@ -25,19 +24,70 @@ export const updateProfil = async (req, res, next) => {
 
 export const recomputeUangAlat = async (req, res, next) => {
     try {
-        const total = await staffAlatService.recomputeUangAlat();
-        return ApiResponse.success(res, { uang_alat: total }, 'Saldo kas berhasil dihitung ulang');
+        const saldo = await staffAlatService.recomputeUangAlat();
+        return ApiResponse.success(res, { uang_alat: saldo, saldo }, 'Saldo kas disamakan dengan ledger');
     } catch (err) { next(err); }
 };
 
-export const adjustUangAlat = async (req, res, next) => {
+/** Riwayat ledger kas + saldo. */
+export const listKas = async (req, res, next) => {
+    try {
+        const { page, limit, offset } = parsePagination(req.query);
+        const { data, total, saldo } = await staffAlatService.listKas({
+            offset,
+            limit,
+            sumber: req.query.sumber,
+            sewaId: req.query.sewa_id,
+        });
+        return ApiResponse.success(res, { items: data, page, limit, total, saldo }, 'Ledger kas');
+    } catch (err) { next(err); }
+};
+
+/** Mutasi manual: amount negatif = keluar, keterangan wajib. */
+export const adjustKas = async (req, res, next) => {
     try {
         const amount = Number(req.body.amount);
-        if (!Number.isFinite(amount) || amount === 0) {
-            return res.status(422).json({ success: false, message: 'Amount harus angka != 0' });
+        if (!Number.isInteger(amount) || amount === 0) {
+            return res.status(422).json({ success: false, message: 'Amount harus angka bulat dan bukan 0' });
         }
-        const newBalance = await staffAlatService.adjustUangAlat(amount);
-        return ApiResponse.success(res, { uang_alat: newBalance }, 'Saldo kas berhasil disesuaikan');
+        const result = await staffAlatService.adjustKas(
+            { amount, keterangan: req.body.keterangan, occurredAt: req.body.occurred_at },
+            req.user.id
+        );
+        return ApiResponse.created(res, result, 'Mutasi kas tercatat');
+    } catch (err) { next(err); }
+};
+
+/** Pembayaran (bertahap) satu transaksi sewa. */
+export const recordSewaPayment = async (req, res, next) => {
+    try {
+        const result = await staffAlatService.recordSewaPayment(
+            req.params.id,
+            { amount: Number(req.body.amount), keterangan: req.body.keterangan },
+            req.user.id
+        );
+        return ApiResponse.created(res, result, 'Pembayaran tercatat');
+    } catch (err) { next(err); }
+};
+
+export const getSewaLedger = async (req, res, next) => {
+    try {
+        const [sewa, paid] = await Promise.all([
+            staffAlatService.getSewaById(req.params.id),
+            staffAlatService.getSewaPaid(req.params.id),
+        ]);
+        const { data: entries } = await staffAlatService.listKas({
+            offset: 0, limit: 100, sewaId: req.params.id,
+        });
+        return ApiResponse.success(res, {
+            sewa_id: sewa.id,
+            harga_sewa: Number(sewa.harga_sewa) || 0,
+            dibayar: paid,
+            sisa: Math.max((Number(sewa.harga_sewa) || 0) - paid, 0),
+            status: sewa.status,
+            jenis: sewa.jenis,
+            entries,
+        });
     } catch (err) { next(err); }
 };
 
@@ -143,18 +193,6 @@ export const updateSewaReturnStatus = async (req, res, next) => {
     try {
         const sewa = await staffAlatService.updateSewaReturnStatus(req.params.id, req.body.status_pengembalian, req.user.id);
         return ApiResponse.success(res, sewa, 'Status pengembalian berhasil diupdate');
-    } catch (err) { next(err); }
-};
-
-export const postSewaKas = async (req, res, next) => {
-    try {
-        const sewa = await staffAlatService.getSewaById(req.params.id);
-        const amount = Number(req.body.amount ?? sewa.harga_sewa);
-        if (!Number.isFinite(amount) || amount === 0) {
-            return res.status(422).json({ success: false, message: 'Amount harus angka != 0' });
-        }
-        const newBalance = await staffAlatService.adjustUangAlat(amount);
-        return ApiResponse.success(res, { uang_alat: newBalance, sewa_id: sewa.id }, 'Kas berhasil disesuaikan');
     } catch (err) { next(err); }
 };
 

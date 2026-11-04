@@ -1,55 +1,75 @@
 import { TasksService } from './tasks.service.js';
 import { ApiResponse } from '../../shared/apiResponse.js';
 import { parsePagination } from '../../shared/pagination.js';
+import { ConflictError, ForbiddenError, NotFoundError } from '../../shared/errors.js';
+import { canViewTask, hasTaskDivisionPermission, isTaskAssigneeInDivision, isUserTaskAssignee } from './taskAccess.js';
 
 const tasksService = new TasksService();
 
 export const list = async (req, res, next) => {
     try {
         const { page, limit, offset } = parsePagination(req.query);
-        const { status, assigned_to } = req.query;
-        let { divisi_id } = req.query;
-        let userScope = null;
+        const { status } = req.query;
+        let { assigned_to, divisi_id } = req.query;
 
         // STRICT PERMISSION FILTERING
         if (req.user.base_role !== 'admin') {
             const scopedDivisiIds = req.user.permissions
-                ?.filter(p => p.permission === 'ketua_divisi' && p.divisi_id)
-                .map(p => p.divisi_id).filter(Boolean) || [];
-
-            if (assigned_to && assigned_to === req.user.id) {
-                // User meminta tugas pribadi — jangan batasi divisi
-                divisi_id = undefined;
-                userScope = null;
-            } else if (scopedDivisiIds.length > 0) {
-                divisi_id = scopedDivisiIds;
-            } else if (req.user.divisi_id) {
-                // Tampilkan tugas divisi ATAU tugas yang di-assign ke user ini
-                userScope = { userId: req.user.id, divisiId: req.user.divisi_id };
-                divisi_id = undefined;
+                ?.filter(p => p.permission === 'ketua_divisi' && p.target_id)
+                .map(p => p.target_id) || [];
+            const isKetua = req.user.dynamic_permissions?.includes('ketua_divisi');
+            if (isKetua) {
+                // Scope ditentukan server: ?divisi_id= kiriman klien tidak pernah dipercaya.
+                divisi_id = scopedDivisiIds.length > 0 ? scopedDivisiIds : req.user.divisi_id;
+                if (!divisi_id) return ApiResponse.paginated(res, [], { page, limit, total: 0 });
             } else {
-                return ApiResponse.paginated(res, [], { page, limit, total: 0 });
+                // User biasa: HANYA tugas yang ditugaskan kepadanya.
+                assigned_to = req.user.id;
+                divisi_id = null;
             }
         }
 
         const { data, total } = await tasksService.list({
             offset, limit, status,
             assignedTo: assigned_to,
-            divisiId: divisi_id,
-            userScope
+            divisiId: divisi_id
         });
         return ApiResponse.paginated(res, data, { page, limit, total });
     } catch (err) { next(err); }
 };
 
 export const getById = async (req, res, next) => {
-    try { return ApiResponse.success(res, await tasksService.getById(req.params.id)); }
+    try {
+        const task = await tasksService.getById(req.params.id);
+        if (!canViewTask(req.user, task)) throw new NotFoundError('Task');
+        return ApiResponse.success(res, task);
+    }
     catch (err) { next(err); }
 };
 
 export const create = async (req, res, next) => {
     try {
-        const data = await tasksService.create({ ...req.body, created_by: req.user.id });
+        const { judul, deskripsi, assigned_to, divisi_id, priority, deadline, poin } = req.body;
+        if (!hasTaskDivisionPermission(req.user, divisi_id)) {
+            throw new ForbiddenError('Anda tidak berwenang membuat tugas untuk divisi ini.');
+        }
+        const assigneeId = assigned_to || null;
+        if (assigneeId) {
+            const assignee = await tasksService.getAssignee(assigneeId);
+            if (!isTaskAssigneeInDivision(assignee, divisi_id)) {
+                throw new ForbiddenError('Tugas hanya dapat diberikan kepada anggota divisi yang sama.');
+            }
+        }
+        const data = await tasksService.create({
+            judul,
+            deskripsi,
+            assigned_to: assigneeId,
+            divisi_id,
+            priority,
+            deadline,
+            ...(poin === undefined ? {} : { poin }),
+            created_by: req.user.id,
+        });
         return ApiResponse.created(res, data, 'Task berhasil dibuat');
     } catch (err) { next(err); }
 };
@@ -59,17 +79,34 @@ export const updateStatus = async (req, res, next) => {
         const { status } = req.body;
         const user = req.user;
 
-        // PROTEKSI: Hanya Admin atau Ketua yang boleh Approve (done) atau Cancel tugas
-        if (status === 'done' || status === 'cancelled') {
-            const isKetua = user.dynamic_permissions?.some(p => p === 'ketua_divisi');
-            const isAdmin = user.base_role === 'admin';
+        const task = await tasksService.getById(req.params.id);
+        const isAdmin = user.base_role === 'admin';
+        const isScopedLeader = hasTaskDivisionPermission(user, task.divisi_id);
 
-            if (!isAdmin && !isKetua) {
-                return res.status(403).json({
-                    success: false,
-                    message: 'Hanya Admin atau Ketua yang dapat menyetujui (Approve) atau membatalkan tugas.'
-                });
+        if (status === 'done') {
+            if ((!isAdmin && !isScopedLeader) || task.status !== 'review') {
+                throw new ForbiddenError('Tugas hanya dapat disetujui oleh admin atau ketua divisi yang berwenang setelah masuk tahap review.');
             }
+        } else if (status === 'cancelled') {
+            if ((!isAdmin && !isScopedLeader) || task.status === 'done') {
+                throw new ForbiddenError('Anda tidak berwenang membatalkan tugas ini.');
+            }
+        } else if (status === 'in_progress') {
+            const leaderRevision = isAdmin || isScopedLeader;
+            const memberClaim = task.status === 'todo' &&
+                task.divisi_id === user.divisi_id &&
+                (isUserTaskAssignee(user, task) ||
+                    (!task.assigned_to && task.divisi_id && task.divisi_id === user.divisi_id));
+            const revision = task.status === 'review' && leaderRevision;
+            if (!memberClaim && !revision) {
+                throw new ForbiddenError('Anda tidak berwenang mengambil atau mengembalikan tugas ini ke tahap pengerjaan.');
+            }
+        } else if (status === 'review') {
+            if (task.status !== 'in_progress' || !isUserTaskAssignee(user, task)) {
+                throw new ForbiddenError('Hanya anggota yang ditugaskan dapat mengirim tugas yang sedang dikerjakan untuk review.');
+            }
+        } else {
+            throw new ConflictError('Transisi status tugas ini tidak diizinkan.');
         }
 
         const data = await tasksService.updateStatus(req.params.id, status, req.user.id);
@@ -79,14 +116,29 @@ export const updateStatus = async (req, res, next) => {
 
 export const update = async (req, res, next) => {
     try {
+        const task = await tasksService.getById(req.params.id);
         if (req.user.base_role !== 'admin') {
-            const task = await tasksService.getById(req.params.id);
-            const hasDivisiPerm = req.user.permissions?.some(p => p.permission === 'ketua_divisi' && p.divisi_id === task.divisi_id);
-            if (!hasDivisiPerm) {
-                return res.status(403).json({ success: false, message: 'Akses ditolak. Anda tidak berwenang mengelola tugas di divisi ini.' });
+            if (!hasTaskDivisionPermission(req.user, task.divisi_id)) {
+                throw new ForbiddenError('Anda tidak berwenang mengelola tugas di divisi ini.');
             }
         }
-        const data = await tasksService.update(req.params.id, req.body);
+        const { judul, deskripsi, assigned_to, divisi_id, priority, deadline, poin } = req.body;
+        const targetDivisionId = divisi_id === undefined ? task.divisi_id : divisi_id;
+        if (req.user.base_role !== 'admin' && !hasTaskDivisionPermission(req.user, targetDivisionId)) {
+            throw new ForbiddenError('Anda tidak berwenang memindahkan tugas ke divisi ini.');
+        }
+        const assigneeId = assigned_to === undefined ? task.assigned_to : assigned_to || null;
+        if (assigneeId) {
+            const assignee = await tasksService.getAssignee(assigneeId);
+            if (!isTaskAssigneeInDivision(assignee, targetDivisionId)) {
+                throw new ForbiddenError('Tugas hanya dapat diberikan kepada anggota divisi yang sama.');
+            }
+        }
+        const updateData = Object.fromEntries(
+            Object.entries({ judul, deskripsi, assigned_to: assigneeId, divisi_id, priority, deadline, poin })
+                .filter(([, value]) => value !== undefined)
+        );
+        const data = await tasksService.update(req.params.id, updateData);
         return ApiResponse.success(res, data, 'Task berhasil diupdate');
     } catch (err) { next(err); }
 };
@@ -95,7 +147,7 @@ export const remove = async (req, res, next) => {
     try {
         if (req.user.base_role !== 'admin') {
             const task = await tasksService.getById(req.params.id);
-            const hasDivisiPerm = req.user.permissions?.some(p => p.permission === 'ketua_divisi' && p.divisi_id === task.divisi_id);
+            const hasDivisiPerm = hasTaskDivisionPermission(req.user, task.divisi_id);
             if (!hasDivisiPerm) {
                 return res.status(403).json({ success: false, message: 'Akses ditolak. Anda tidak berwenang menghapus tugas di divisi ini.' });
             }
@@ -107,6 +159,8 @@ export const remove = async (req, res, next) => {
 
 export const submitEvidence = async (req, res, next) => {
     try {
+        const task = await tasksService.getById(req.params.id);
+        if (!isUserTaskAssignee(req.user, task)) throw new NotFoundError('Task');
         const { evidence_url, evidence_file_url } = req.body;
         const data = await tasksService.submitEvidence(req.params.id, evidence_url, req.user.id, evidence_file_url);
         return ApiResponse.success(res, data, 'Evidence berhasil disubmit');

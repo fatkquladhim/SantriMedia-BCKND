@@ -7,11 +7,10 @@ import { grantPermissionValidation, revokePermissionValidation, setBaseRoleValid
 
 const router = Router();
 
-// All RBAC routes require admin
-router.get('/whitelist', authGuard, roleGuard('admin'), RbacController.getWhitelist);
-router.post('/whitelist', authGuard, roleGuard('admin'), RbacController.addToWhitelist);
-router.delete('/whitelist/:email', authGuard, roleGuard('admin'), RbacController.removeFromWhitelist);
-
+// All RBAC routes require admin.
+// Catatan: endpoint /whitelist sudah dihapus. Konsep whitelist digantikan
+// oleh alur approval pendaftaran (status pending -> active), dan tabel
+// allowed_registrations sudah dibuang di skema v2.
 router.get('/:userId/permissions', authGuard, roleGuard('admin'), RbacController.getUserPermissions);
 router.post('/:userId/permissions', authGuard, roleGuard('admin'), validate(grantPermissionValidation), RbacController.grantPermission);
 router.delete('/:userId/permissions', authGuard, roleGuard('admin'), validate(revokePermissionValidation), RbacController.revokePermission);

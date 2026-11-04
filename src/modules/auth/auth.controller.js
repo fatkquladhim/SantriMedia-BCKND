@@ -5,44 +5,44 @@ const authService = new AuthService();
 
 export const register = async (req, res, next) => {
     try {
-        const result = await authService.register(req.body);
-        return ApiResponse.created(res, result, 'Registrasi berhasil. Silakan verifikasi email.');
-    } catch (err) {
-        next(err);
-    }
+        const result = await authService.register({
+            email: req.body.email,
+            password: req.body.password,
+        });
+        return ApiResponse.created(res, result, result.notice);
+    } catch (err) { next(err); }
 };
 
 export const login = async (req, res, next) => {
     try {
-        const data = await authService.login(req.body);
-        return ApiResponse.success(res, data, 'Login berhasil');
-    } catch (err) {
-        next(err);
-    }
+        const result = await authService.login({
+            email: req.body.email,
+            password: req.body.password,
+            metadata: {
+                ip: req.ip,
+                user_agent: req.get('user-agent') || null,
+            },
+        });
+        return ApiResponse.success(res, result, 'Login berhasil');
+    } catch (err) { next(err); }
 };
 
 export const getMe = async (req, res, next) => {
     try {
         const profile = await authService.getMe(req.user.id);
         return ApiResponse.success(res, profile);
-    } catch (err) {
-        next(err);
-    }
+    } catch (err) { next(err); }
 };
 
 export const completeProfile = async (req, res, next) => {
     try {
-        const profile = await authService.completeProfile(req.user.id, req.body);
-        return ApiResponse.success(res, profile, 'Profil berhasil dilengkapi');
-    } catch (err) {
-        next(err);
-    }
+        const data = await authService.completeProfile(req.user.id, req.body);
+        return ApiResponse.success(res, data, 'Profil berhasil dilengkapi');
+    } catch (err) { next(err); }
 };
+
 export const getOnboardingData = async (req, res, next) => {
     try {
-        const data = await authService.getOnboardingData();
-        return ApiResponse.success(res, data);
-    } catch (err) {
-        next(err);
-    }
+        return ApiResponse.success(res, await authService.getOnboardingData());
+    } catch (err) { next(err); }
 };

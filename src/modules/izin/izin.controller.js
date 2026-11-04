@@ -6,7 +6,7 @@ const izinService = new IzinService();
 
 export const list = async (req, res, next) => {
     try {
-        const { page, limit, offset, user_id, status } = req.query;
+        const { user_id, status } = req.query;
         const { page: p, limit: l, offset: o } = parsePagination(req.query);
 
         let filterUserId = req.user.id; // Start with own ID
@@ -68,4 +68,3 @@ export const reject = async (req, res, next) => {
         return ApiResponse.success(res, data, 'Izin ditolak');
     } catch (err) { next(err); }
 };
-

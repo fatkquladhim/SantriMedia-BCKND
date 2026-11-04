@@ -1,7 +1,11 @@
 /**
  * Layer 2: Check base role.
  * Admin always bypasses.
- * @param  {...string} allowedRoles — e.g. roleGuard('admin', 'kepala_kamar')
+ *
+ * Nilai yang valid mengikuti enum public.base_role di skema v2:
+ *   'admin' | 'user'
+ *
+ * @param  {...string} allowedRoles — e.g. roleGuard('admin')
  */
 export const roleGuard = (...allowedRoles) => {
     return (req, res, next) => {

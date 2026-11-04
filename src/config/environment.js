@@ -13,10 +13,26 @@ for (const envVar of requiredEnvVars) {
     }
 }
 
+const DEFAULT_FRONTEND_URL = 'http://localhost:3000';
+
+/**
+ * FRONTEND_URL boleh berisi beberapa origin yang dipisah koma. Setiap origin
+ * dinormalisasi tanpa trailing slash supaya bisa dipakai apa adanya untuk CORS
+ * maupun link email — kalau tidak, origin kedua dan seterusnya akan ikut
+ * tersisip ke dalam URL callback.
+ */
+const frontendOrigins = (process.env.FRONTEND_URL || DEFAULT_FRONTEND_URL)
+    .split(',')
+    .map(origin => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
+
 export const env = {
     port: parseInt(process.env.PORT || '5000', 10),
     nodeEnv: process.env.NODE_ENV || 'development',
-    frontendUrl: process.env.FRONTEND_URL || 'http://localhost:3000',
+    frontendUrl: process.env.FRONTEND_URL || DEFAULT_FRONTEND_URL,
+    frontendOrigins,
+    // Link di email hanya butuh satu origin, yaitu yang pertama terdaftar.
+    authCallbackUrl: `${frontendOrigins[0] ?? DEFAULT_FRONTEND_URL}/auth/callback`,
 
     supabase: {
         url: process.env.SUPABASE_URL,

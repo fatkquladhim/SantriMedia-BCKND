@@ -2,6 +2,7 @@ import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
 import { NotificationService } from '../notifications/notifications.service.js';
 import { NotFoundError } from '../../shared/errors.js';
+import { unwrapRpc } from '../../shared/rpcError.js';
 
 const notificationService = new NotificationService();
 
@@ -15,14 +16,6 @@ function daysBetween(fromStr, toStr) {
     const from = new Date(`${fromStr}T00:00:00Z`);
     const to = new Date(`${toStr}T00:00:00Z`);
     return Math.round((to.getTime() - from.getTime()) / (1000 * 60 * 60 * 24));
-}
-
-/** Format today as YYYY-MM-DD in local time (stable for cron/scan). */
-function localDateStr(d = new Date()) {
-    const y = d.getFullYear();
-    const m = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${y}-${m}-${day}`;
 }
 
 export class StaffAlatService {
@@ -52,9 +45,15 @@ export class StaffAlatService {
     }
 
     async updateProfil(updateData, userId) {
+        // uang_alat diturunkan dari ledger; tidak boleh ditulis lewat endpoint profil.
+        const { uang_alat, ...rest } = updateData;
+        if (uang_alat !== undefined) {
+            logger.warn({ userId, discarded: uang_alat }, 'updateProfil: uang_alat diabaikan (saldo datang dari ledger)');
+        }
+        const payload = { ...rest, updated_by: userId, updated_at: new Date().toISOString() };
         const { data, error } = await supabaseAdmin
             .from('staff_alat_profil')
-            .update({ ...updateData, updated_by: userId, updated_at: new Date().toISOString() })
+            .update(payload)
             .eq('id', PROFIL_SINGLE_ID)
             .select()
             .single();
@@ -62,21 +61,67 @@ export class StaffAlatService {
         return data;
     }
 
-    /** Recompute saldo kas dari seluruh transaksi (recovery dari drift). */
+    /**
+     * Sinkronkan cache saldo profil dengan ledger.
+     * Bukan "hitung ulang dari status Lunas" lagi — ledger adalah sumbernya.
+     */
     async recomputeUangAlat() {
-        const { data: sewaList, error } = await supabaseAdmin
-            .from('sewa_alat')
-            .select('harga_sewa, status, jenis')
-            .eq('status', 'Lunas')
-            .neq('jenis', 'Peminjaman');
+        const data = unwrapRpc(await supabaseAdmin.rpc('kas_reconcile'));
+        return Number(data.saldo) || 0;
+    }
+
+    // ============================================================
+    // Ledger kas
+    // ============================================================
+
+    async listKas({ offset, limit, sumber, sewaId }) {
+        let query = supabaseAdmin
+            .from('staff_alat_kas')
+            .select('*', { count: 'exact' })
+            .order('occurred_at', { ascending: false })
+            .order('created_at', { ascending: false });
+        if (sumber) query = query.eq('sumber', sumber);
+        if (sewaId) query = query.eq('sewa_id', sewaId);
+
+        const { data, count, error } = await query.range(offset, offset + limit - 1);
         if (error) throw error;
 
-        const total = (sewaList || []).reduce((sum, s) => sum + (Number(s.harga_sewa) || 0), 0);
-        await supabaseAdmin
-            .from('staff_alat_profil')
-            .update({ uang_alat: total, updated_at: new Date().toISOString() })
-            .eq('id', PROFIL_SINGLE_ID);
-        return total;
+        const saldo = await this.getKasSaldo();
+        return { data: data || [], total: count, saldo };
+    }
+
+    async getKasSaldo() {
+        const data = unwrapRpc(await supabaseAdmin.rpc('kas_balance'));
+        return Number(data) || 0;
+    }
+
+    /** Mutasi manual: amount positif = masuk, negatif = keluar. Keterangan wajib. */
+    async adjustKas({ amount, keterangan, occurredAt }, userId) {
+        const data = unwrapRpc(await supabaseAdmin.rpc('kas_insert', {
+            p_jumlah: Math.trunc(Number(amount)),
+            p_keterangan: keterangan,
+            p_sumber: 'penyesuaian',
+            p_sewa_id: null,
+            p_actor_id: userId,
+            p_occurred_at: occurredAt ?? null,
+        }), 'Mutasi kas gagal');
+        return data;
+    }
+
+    /** Pembayaran bertahap satu sewa. Naik ke 'Lunas' otomatis saat lunas. */
+    async recordSewaPayment(sewaId, { amount, keterangan }, userId) {
+        const data = unwrapRpc(await supabaseAdmin.rpc('kas_record_sewa_payment', {
+            p_sewa_id: sewaId,
+            p_jumlah: Math.trunc(Number(amount)),
+            p_keterangan: keterangan ?? null,
+            p_actor_id: userId,
+        }), 'Pembayaran sewa gagal');
+        return data;
+    }
+
+    async getSewaPaid(sewaId) {
+        const data = unwrapRpc(await supabaseAdmin.rpc('kas_sewa_paid', { p_sewa_id: sewaId }));
+        return Number(data) || 0;
     }
 
     // ============================================================
@@ -126,7 +171,11 @@ export class StaffAlatService {
         return true;
     }
 
-    /** Cari tarif: prioritas alat_id match, fallback nama_alat, fallback kategori. */
+    /**
+     * Cari tarif: alat spesifik dulu, baru nama alat dengan kategori tarif yang sama.
+     * Fallback ketiga (nama saja, kategori diabaikan) dibuang: tanpa itu, tarif
+     * 'Paket Santri' bisa terpakai untuk transaksi 'Umum'.
+     */
     async findPrice(alat, kategori) {
         if (!alat) return null;
         let { data, error } = await supabaseAdmin
@@ -143,14 +192,6 @@ export class StaffAlatService {
             .select('*')
             .eq('nama_alat', alat.nama)
             .eq('kategori', kategori)
-            .limit(1));
-        if (error) throw error;
-        if (data && data.length > 0) return data[0];
-
-        ({ data, error } = await supabaseAdmin
-            .from('harga_sewa_alat')
-            .select('*')
-            .eq('nama_alat', alat.nama)
             .limit(1));
         if (error) throw error;
         if (data && data.length > 0) return data[0];
@@ -189,17 +230,24 @@ export class StaffAlatService {
 
     /**
      * Hitung harga_satuan per item dari tarif (auto-fill) + total header.
+     * Jenis 'Peminjaman' selalu nol — peminjaman internal tidak menagih uang.
      * @param {Array} items — [{ alat_id, jumlah, harga_satuan? }]
      * @param {string} kategori — 'Umum' | 'Paket Santri'
      * @param {string} jenis — 'Penyewaan' | 'Peminjaman'
      */
-    async resolveItemPrices(items, kategori, jenis) {
+    async resolveItemPrices(items, kategori, jenis, actorId = null) {
         const alatIds = items.map((i) => i.alat_id);
         const { data: alatList, error } = await supabaseAdmin
             .from('inventaris_alat')
             .select('id, nama, kategori, kondisi, jumlah')
             .in('id', alatIds);
         if (error) throw error;
+
+        const found = new Set((alatList || []).map((a) => a.id));
+        const missing = alatIds.filter((id) => !found.has(id));
+        if (missing.length > 0) {
+            throw new NotFoundError(`Alat tidak ditemukan: ${missing.join(', ')}`);
+        }
 
         const alatMap = new Map((alatList || []).map((a) => [a.id, a]));
 
@@ -212,10 +260,17 @@ export class StaffAlatService {
             let unitPrice = 0;
             if (jenis === 'Penyewaan') {
                 const price = await this.findPrice(alat, kategori);
+                if (!price) {
+                    logger.warn({ alatId: item.alat_id, alat: alat?.nama, kategori }, 'Sewa: tidak ada tarif cocok, harga dianggap 0');
+                }
                 unitPrice = price ? Number(price.harga) : 0;
-            }
-            if (item.harga_satuan !== undefined && item.harga_satuan !== null && Number(item.harga_satuan) > 0) {
-                unitPrice = Number(item.harga_satuan);
+
+                // Staf boleh menutupi tarif (diskon/negosiasi), tapi harus tercatat.
+                const override = Number(item.harga_satuan);
+                if (item.harga_satuan !== undefined && item.harga_satuan !== null && override > 0 && override !== unitPrice) {
+                    logger.warn({ alatId: item.alat_id, alat: alat?.nama, tarif: unitPrice, override, actorId }, 'Sewa: harga satuan dit override manual');
+                    unitPrice = override;
+                }
             }
 
             resolved.push({
@@ -229,75 +284,70 @@ export class StaffAlatService {
         return { resolved, total };
     }
 
+    /**
+     * Header + item ditulis lewat RPC sewa_create: satu transaksi Postgres, jadi
+     * tidak ada lagi header yatim atau stok tertahan tanpa transaksi. Guard stok
+     * dan pencatatan kas (trigger 'Lunas') dijalankan database.
+     */
     async createSewa(payload, userId) {
-        const { resolved, total } = await this.resolveItemPrices(
-            payload.items,
-            payload.kategori || 'Umum',
-            payload.jenis || 'Penyewaan'
-        );
+        const jenis = payload.jenis || 'Penyewaan';
+        const kategori = payload.kategori || 'Umum';
+        const { resolved, total } = await this.resolveItemPrices(payload.items, kategori, jenis, userId);
 
         const header = {
             nama_penyewa: payload.nama_penyewa,
-            jenis: payload.jenis || 'Penyewaan',
-            kategori: payload.kategori || 'Umum',
+            jenis,
+            kategori,
             tanggal_penyewaan: payload.tanggal_penyewaan,
             tanggal_pengembalian: payload.tanggal_pengembalian,
-            harga_sewa: payload.harga_sewa !== undefined && payload.harga_sewa !== null
-                ? payload.harga_sewa
-                : total,
+            harga_sewa: jenis === 'Peminjaman'
+                ? 0
+                : (payload.harga_sewa !== undefined && payload.harga_sewa !== null ? payload.harga_sewa : total),
             status: payload.status || 'Belum Lunas',
             status_pengembalian: payload.status_pengembalian || 'Belum Mengembalikan',
             catatan: payload.catatan || null,
             jaminan: payload.jaminan || null,
             created_by: userId,
+            updated_by: userId,
         };
 
-        const { data: sewa, error: headerError } = await supabaseAdmin
-            .from('sewa_alat')
-            .insert(header)
-            .select()
-            .single();
-        if (headerError) throw headerError;
+        const result = unwrapRpc(await supabaseAdmin.rpc('sewa_create', {
+            p_header: header,
+            p_items: resolved,
+        }), 'Transaksi sewa gagal dibuat');
 
-        const itemsPayload = resolved.map((r) => ({ sewa_id: sewa.id, ...r }));
-        const { error: itemsError } = await supabaseAdmin
-            .from('sewa_alat_items')
-            .insert(itemsPayload);
-        if (itemsError) {
-            await supabaseAdmin.from('sewa_alat').delete().eq('id', sewa.id);
-            throw itemsError;
-        }
-
-        // Kas idempoten: jika langsung dibuat Lunas (Penyewaan), tambah saldo
-        if (header.status === 'Lunas' && header.jenis !== 'Peminjaman' && header.harga_sewa > 0) {
-            await this.addToUangAlat(header.harga_sewa);
-        }
-
-        await this.notifyDeadlineForSewa(sewa);
-        return this.getSewaById(sewa.id);
+        await this.notifyDeadlineForSewa(result.sewa);
+        return this.getSewaById(result.sewa.id);
     }
 
     async updateSewa(id, payload, userId) {
         const existing = await this.getSewaById(id);
-
-        const prevLunas = existing.status === 'Lunas';
-        const nextLunas = (payload.status ?? existing.status) === 'Lunas';
-        const prevHarga = Number(existing.harga_sewa) || 0;
-        const nextHarga = payload.harga_sewa !== undefined && payload.harga_sewa !== null
-            ? Number(payload.harga_sewa)
-            : prevHarga;
         const jenis = payload.jenis ?? existing.jenis;
 
-        let resolved = existing.items || [];
-        let total = prevHarga;
+        let resolved = null;
+        let total = null;
         if (payload.items && Array.isArray(payload.items) && payload.items.length > 0) {
             const result = await this.resolveItemPrices(
                 payload.items,
                 payload.kategori ?? existing.kategori,
-                jenis
+                jenis,
+                userId
             );
             resolved = result.resolved;
             total = result.total;
+        }
+
+        // Item + harga ditulis atomik lebih dulu (guard stok ikut jalan), baru
+        // field header yang lain. Tanpa items, harga tetap dari payload/terdahulu.
+        if (resolved) {
+            const hargaBaru = payload.harga_sewa !== undefined && payload.harga_sewa !== null
+                ? Number(payload.harga_sewa)
+                : total;
+            unwrapRpc(await supabaseAdmin.rpc('sewa_replace_items', {
+                p_sewa_id: id,
+                p_items: resolved,
+                p_harga_sewa: jenis === 'Peminjaman' ? 0 : hargaBaru,
+            }), 'Item transaksi gagal diganti');
         }
 
         const updateData = {
@@ -310,75 +360,46 @@ export class StaffAlatService {
             ...(payload.jaminan !== undefined && { jaminan: payload.jaminan || null }),
             ...(payload.status !== undefined && { status: payload.status }),
             ...(payload.status_pengembalian !== undefined && { status_pengembalian: payload.status_pengembalian }),
-            harga_sewa: payload.harga_sewa !== undefined && payload.harga_sewa !== null ? payload.harga_sewa : total,
             updated_at: new Date().toISOString(),
+            updated_by: userId,
         };
-        updateData.updated_by = userId;
-
-        // Kas: reversal/penambahan hanya terjadi saat transisi status 'Lunas'
-        if (!prevLunas && nextLunas && jenis !== 'Peminjaman') {
-            await this.addToUangAlat(nextHarga);
-        } else if (prevLunas && !nextLunas && existing.jenis !== 'Peminjaman') {
-            await this.subtractFromUangAlat(prevHarga);
-        } else if (prevLunas && nextLunas && existing.jenis !== 'Peminjaman' && jenis !== 'Peminjaman' && nextHarga !== prevHarga) {
-            // Tetap Lunas tapi harga berubah — selisih
-            const delta = nextHarga - prevHarga;
-            if (delta > 0) await this.addToUangAlat(delta);
-            else await this.subtractFromUangAlat(Math.abs(delta));
+        if (!resolved && payload.harga_sewa !== undefined && payload.harga_sewa !== null) {
+            updateData.harga_sewa = jenis === 'Peminjaman' ? 0 : Number(payload.harga_sewa);
+        }
+        if (jenis === 'Peminjaman') {
+            updateData.harga_sewa = 0;
         }
 
-        const { data: updated, error } = await supabaseAdmin
-            .from('sewa_alat')
-            .update(updateData)
-            .eq('id', id)
-            .select()
-            .single();
-        if (error) throw error;
-
-        if (payload.items && Array.isArray(payload.items) && payload.items.length > 0) {
-            const { error: delError } = await supabaseAdmin
-                .from('sewa_alat_items')
-                .delete()
-                .eq('sewa_id', id);
-            if (delError) throw delError;
-
-            const itemsPayload = resolved.map((r) => ({ sewa_id: id, ...r }));
-            const { error: insError } = await supabaseAdmin
-                .from('sewa_alat_items')
-                .insert(itemsPayload);
-            if (insError) throw insError;
+        if (Object.keys(updateData).length > 2) {
+            const { error } = await supabaseAdmin
+                .from('sewa_alat')
+                .update(updateData)
+                .eq('id', id);
+            if (error) throw error;
         }
 
+        const updated = await this.getSewaById(id);
         await this.notifyDeadlineForSewa(updated);
-        return this.getSewaById(id);
+        return updated;
     }
 
+    /**
+     * Menghapus transaksi. Database yang melepas stok (trigger item) dan
+     * mencatat balik kas (trigger delete) — Node tidak boleh menghitung uang.
+     */
     async deleteSewa(id) {
-        const existing = await this.getSewaById(id);
-        const { error } = await supabaseAdmin.from('sewa_alat').delete().eq('id', id);
+        const { data, error } = await supabaseAdmin
+            .from('sewa_alat')
+            .delete()
+            .eq('id', id)
+            .select('id');
         if (error) throw error;
-
-        // Reversal kas jika transaksi yang dihapus berstatus Lunas (Penyewaan)
-        if (existing.status === 'Lunas' && existing.jenis !== 'Peminjaman' && Number(existing.harga_sewa) > 0) {
-            await this.subtractFromUangAlat(Number(existing.harga_sewa));
-        }
+        if (!data || data.length === 0) throw new NotFoundError('Transaksi sewa');
         return true;
     }
 
-    /** Update status pembayaran (PATCH /sewa/:id/status) — idempoten kas. */
+    /** Update status pembayaran (PATCH /sewa/:id/status). Kas dijaga trigger. */
     async updateSewaStatus(id, newStatus, userId) {
-        const existing = await this.getSewaById(id);
-
-        const prevLunas = existing.status === 'Lunas';
-        const nextLunas = newStatus === 'Lunas';
-        const harga = Number(existing.harga_sewa) || 0;
-
-        if (!prevLunas && nextLunas && existing.jenis !== 'Peminjaman' && harga > 0) {
-            await this.addToUangAlat(harga);
-        } else if (prevLunas && !nextLunas && existing.jenis !== 'Peminjaman' && harga > 0) {
-            await this.subtractFromUangAlat(harga);
-        }
-
         const { data, error } = await supabaseAdmin
             .from('sewa_alat')
             .update({ status: newStatus, updated_at: new Date().toISOString(), updated_by: userId })
@@ -386,10 +407,15 @@ export class StaffAlatService {
             .select()
             .single();
         if (error) throw error;
+        if (!data) throw new NotFoundError('Transaksi sewa');
         return data;
     }
 
-    /** Update status pengembalian (PATCH /sewa/:id/return). */
+    /**
+     * Update status pengembalian (PATCH /sewa/:id/return).
+     * Mengubah status_pengembalian memicu trigger recalc: unit yang kembali ke
+     * gudang langsung tersedia lagi untuk dipinjam/disewa.
+     */
     async updateSewaReturnStatus(id, newStatus, userId) {
         const { data, error } = await supabaseAdmin
             .from('sewa_alat')
@@ -398,43 +424,8 @@ export class StaffAlatService {
             .select()
             .single();
         if (error) throw error;
+        if (!data) throw new NotFoundError('Transaksi sewa');
         return data;
-    }
-
-    // ============================================================
-    // Kas helpers (idempoten, read-modify-write)
-    // ============================================================
-
-    async getUangAlat() {
-        const profil = await this.getProfil();
-        return Number(profil.uang_alat) || 0;
-    }
-
-    async setUangAlat(value) {
-        const safeValue = Math.max(0, Number(value) || 0);
-        const { data, error } = await supabaseAdmin
-            .from('staff_alat_profil')
-            .update({ uang_alat: safeValue, updated_at: new Date().toISOString() })
-            .eq('id', PROFIL_SINGLE_ID)
-            .select()
-            .single();
-        if (error) throw error;
-        return Number(data.uang_alat);
-    }
-
-    async addToUangAlat(amount) {
-        const current = await this.getUangAlat();
-        return this.setUangAlat(current + Number(amount));
-    }
-
-    async subtractFromUangAlat(amount) {
-        const current = await this.getUangAlat();
-        return this.setUangAlat(current - Number(amount));
-    }
-
-    /** Endpoint manual admin: POST /sewa/:id/kas { amount } — adjust saldo. */
-    async adjustUangAlat(amount) {
-        return this.addToUangAlat(amount);
     }
 
     // ============================================================
@@ -460,7 +451,18 @@ export class StaffAlatService {
                 : '📦 Deadline Pengembalian Alat Mendekat';
             const message = `${sewa.nama_penyewa} — ${sewa.jenis === 'Peminjaman' ? 'peminjaman' : 'sewa'} harus dikembalikan ${isOverdue ? `${Math.abs(daysLeft)} hari yang lalu (${sewa.tanggal_pengembalian})` : `besok/hari ini (${sewa.tanggal_pengembalian})`}.`;
 
+            // Dedup 24 jam: scan harian tidak mengirim spam yang sama ke orang yang sama.
+            const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+            const { data: recent } = await supabaseAdmin
+                .from('notifications')
+                .select('user_id')
+                .eq('title', title)
+                .eq('message', message)
+                .gte('created_at', since24h);
+            const alreadyNotified = new Set((recent || []).map((n) => n.user_id));
+
             for (const userId of userIds) {
+                if (alreadyNotified.has(userId)) continue;
                 await notificationService.create({
                     userId,
                     title,
@@ -494,12 +496,15 @@ export class StaffAlatService {
         return notified;
     }
 
-    /** Auto-update status Terlambat untuk transaksi lewat deadline. */
+    /** Auto-update status Terlambat untuk transaksi lewat deadline.
+     *  Hanya 'Belum Lunas' yang diubah: 'Lunas' adalah status pembayaran, dan
+     *  'Terlambat' di enum yang sama dipakai UI sebagai flag bayar-lambat.
+     *  Menimpa transaksi yang sudah lunas akan menghapus informasi itu. */
     async markOverdueTransactions() {
         const { data: sewaList, error } = await supabaseAdmin
             .from('sewa_alat')
             .select('id, tanggal_pengembalian, status')
-            .in('status', ['Belum Lunas', 'Lunas'])
+            .eq('status', 'Belum Lunas')
             .neq('status_pengembalian', 'Sudah Mengembalikan');
         if (error) throw error;
 
@@ -521,8 +526,10 @@ export class StaffAlatService {
     /** Statistik untuk dashboard staff alat. */
     async getDashboardStats() {
         const [{ data: alat }, { data: sewa }, profil] = await Promise.all([
-            supabaseAdmin.from('inventaris_alat').select('id, nama, gambar, kategori, kondisi, jumlah, is_available'),
-            supabaseAdmin.from('sewa_alat').select('*'),
+            supabaseAdmin.from('inventaris_alat').select('id, nama, gambar, kategori, kondisi, jumlah, jumlah_tersedia, is_available, is_enabled'),
+            supabaseAdmin
+                .from('sewa_alat')
+                .select('*, items:sewa_alat_items(*, alat:alat_id(id, nama, gambar, kategori, kondisi, jumlah))'),
             this.getProfil(),
         ]);
         return { alat: alat || [], sewa: sewa || [], uangAlat: Number(profil.uang_alat) || 0 };

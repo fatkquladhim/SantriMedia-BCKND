@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import * as AiController from './ai.controller.js';
 import { authGuard } from '../../middleware/authGuard.js';
-import { roleGuard } from '../../middleware/roleGuard.js';
 import { permissionGuard } from '../../middleware/permissionGuard.js';
 import { aiLimiter } from '../../middleware/rateLimiter.js';
 

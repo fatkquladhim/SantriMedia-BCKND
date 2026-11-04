@@ -7,18 +7,18 @@
 import { chatCompletionJSON } from '../../config/openrouter.js';
 import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
-import { sanitizeForPrompt, sanitizeObjectForPrompt, buildSafePrompt } from '../../shared/sanitize.js';
+import { sanitizeForPrompt, buildSafePrompt } from '../../shared/sanitize.js';
 
 export class InventoryAnomalyService {
     /**
      * Detect anomalies in current borrow situations.
      */
     async detectAnomalies() {
-        // 1. Fetch active borrows (approved/dipinjam tapi belum dikembalikan)
+        // 1. Fetch active borrows (approved/terlambat tapi belum dikembalikan)
         const { data: activeBorrows } = await supabaseAdmin
             .from('peminjaman_alat')
             .select('*, alat:alat_id(id, nama, kategori, last_maintenance), user:user_id(id, full_name)')
-            .in('status', ['approved', 'dipinjam'])
+            .in('status', ['approved', 'terlambat'])
             .is('actual_kembali', null);
 
         // 2. Fetch equipment needing maintenance

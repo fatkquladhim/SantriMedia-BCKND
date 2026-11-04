@@ -22,10 +22,6 @@ export class IzinService {
             query = query.eq('status', mappedStatus);
         } else if (!userId && reqUser && !isManagement) {
             // Smart status filtering for LIMITED dashboard views only
-            // For kepala_asrama: show only approved izin (they can only see what staff has approved)
-            if (reqUser.base_role === 'kepala_asrama') {
-                query = query.eq('status', 'approved');
-            }
             // For staf_kantor: show pending for them to approve
             if (reqUser.dynamic_permissions?.includes('staf_kantor')) {
                 query = query.eq('status', 'pending');
@@ -71,7 +67,7 @@ export class IzinService {
                 catatan_approval: catatan, 
                 updated_at: new Date().toISOString() 
             })
-            .eq('id', id).select('*, user:user_id(id, full_name, asrama_id)').single();
+            .eq('id', id).select('*, user:user_id(id, full_name)').single();
 
         if (error) throw error;
 

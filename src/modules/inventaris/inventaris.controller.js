@@ -1,10 +1,10 @@
 import { InventarisService } from './inventaris.service.js';
 import { ApiResponse } from '../../shared/apiResponse.js';
 import { parsePagination } from '../../shared/pagination.js';
-import multer from 'multer';
 
 const inventarisService = new InventarisService();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
+
+const isStaffAlat = (req) => req.user.base_role === 'admin' || req.user.dynamic_permissions.includes('staf_alat');
 
 export const listAlat = async (req, res, next) => {
     try {
@@ -25,9 +25,13 @@ export const updateAlat = async (req, res, next) => {
 };
 
 export const deleteAlat = async (req, res, next) => {
-    try { 
-        await inventarisService.deleteAlat(req.params.id);
-        return ApiResponse.success(res, null, 'Alat berhasil dihapus'); 
+    try {
+        const result = await inventarisService.deleteAlat(req.params.id);
+        return ApiResponse.success(
+            res,
+            result,
+            result.archived ? 'Alat diarsipkan: riwayat peminjaman/sewa membuatnya tidak bisa dihapus' : 'Alat berhasil dihapus',
+        );
     }
     catch (err) { next(err); }
 };
@@ -35,7 +39,7 @@ export const deleteAlat = async (req, res, next) => {
 export const listPeminjaman = async (req, res, next) => {
     try {
         const { page, limit, offset } = parsePagination(req.query);
-        const userId = (req.user.dynamic_permissions.includes('staf_alat') || req.user.base_role === 'admin') ? req.query.user_id : req.user.id;
+        const userId = isStaffAlat(req) ? req.query.user_id : req.user.id;
         const { data, total } = await inventarisService.listPeminjaman({ offset, limit, userId, status: req.query.status });
         return ApiResponse.paginated(res, data, { page, limit, total });
     } catch (err) { next(err); }
@@ -45,6 +49,13 @@ export const requestBorrow = async (req, res, next) => {
     try {
         const data = await inventarisService.requestBorrow({ ...req.body, user_id: req.user.id });
         return ApiResponse.created(res, data, 'Peminjaman berhasil diajukan');
+    } catch (err) { next(err); }
+};
+
+export const cancelBorrow = async (req, res, next) => {
+    try {
+        const loan = await inventarisService.cancelBorrow(req.params.id, req.user.id, { isStaff: isStaffAlat(req) });
+        return ApiResponse.success(res, loan, 'Pengajuan peminjaman dibatalkan');
     } catch (err) { next(err); }
 };
 
@@ -59,7 +70,7 @@ export const rejectBorrow = async (req, res, next) => {
 };
 
 export const returnItem = async (req, res, next) => {
-    try { return ApiResponse.success(res, await inventarisService.returnItem(req.params.id), 'Alat berhasil dikembalikan'); }
+    try { return ApiResponse.success(res, await inventarisService.returnItem(req.params.id, req.user.id), 'Alat berhasil dikembalikan'); }
     catch (err) { next(err); }
 };
 
@@ -70,8 +81,33 @@ export const stokOpname = async (req, res, next) => {
 
 export const listKategori = async (req, res, next) => {
     try {
-        const kategori = await inventarisService.listKategori();
+        const kategori = await inventarisService.listKategori({ activeOnly: !isStaffAlat(req) });
         return ApiResponse.success(res, { kategori }, 'Daftar kategori alat');
+    } catch (err) { next(err); }
+};
+
+export const createKategori = async (req, res, next) => {
+    try { return ApiResponse.created(res, await inventarisService.createKategori(req.body), 'Kategori berhasil ditambahkan'); }
+    catch (err) { next(err); }
+};
+
+export const updateKategori = async (req, res, next) => {
+    try { return ApiResponse.success(res, await inventarisService.updateKategori(req.params.id, req.body), 'Kategori berhasil diupdate'); }
+    catch (err) { next(err); }
+};
+
+export const deleteKategori = async (req, res, next) => {
+    try {
+        await inventarisService.deleteKategori(req.params.id);
+        return ApiResponse.success(res, null, 'Kategori berhasil dihapus');
+    } catch (err) { next(err); }
+};
+
+/** Tarif untuk member: route staff-alat dikunci staf_alat, jadi dibaca lewat sini. */
+export const listTarif = async (req, res, next) => {
+    try {
+        const tarif = await inventarisService.listTarif({ kategori: req.query.kategori });
+        return ApiResponse.success(res, { tarif }, 'Daftar tarif sewa alat');
     } catch (err) { next(err); }
 };
 
