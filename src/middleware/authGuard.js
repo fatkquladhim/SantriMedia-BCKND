@@ -18,6 +18,7 @@ function getCachedUser(userId) {
 }
 
 function setCachedUser(userId, user) {
+    if (userCache.size > 1000) userCache.clear();
     userCache.set(userId, { user, cachedAt: Date.now() });
 }
 

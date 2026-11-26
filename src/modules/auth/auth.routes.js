@@ -12,13 +12,10 @@ import {
 
 const router = Router();
 
-// ===== Publik =====
 router.post('/register', authLimiter, validate(registerValidation), AuthController.register);
 router.post('/login', authLimiter, validate(loginValidation), AuthController.login);
 
-// ===== Terautentikasi =====
-// /me dan /onboarding-data TIDAK memakai accountActive supaya akun
-// pending/rejected tetap bisa=statusnya (layar tunggu).
+// /me tidak memakai accountActive agar akun pending/rejected tetap bisa memeriksa statusnya di layar tunggu.
 router.get('/me', authGuard, AuthController.getMe);
 router.get('/onboarding-data', authGuard, accountActive, AuthController.getOnboardingData);
 

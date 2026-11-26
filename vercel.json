@@ -5,7 +5,10 @@
     "routes": [
         { "src": "/(.*)", "dest": "src/server.js" }
     ],
-    "regions": ["iad1"],
+    "regions": ["bom1"],
+    "crons": [
+        { "path": "/api/v1/jobs/deadline-scan", "schedule": "0 0 * * *" }
+    ],
     "cleanUrls": true,
     "trailingSlash": false
 }

@@ -9,7 +9,7 @@ const tasksService = new TasksService();
 export const list = async (req, res, next) => {
     try {
         const { page, limit, offset } = parsePagination(req.query);
-        const { status } = req.query;
+        const { status, search, scheduled } = req.query;
         let { assigned_to, divisi_id } = req.query;
 
         // STRICT PERMISSION FILTERING
@@ -30,7 +30,7 @@ export const list = async (req, res, next) => {
         }
 
         const { data, total } = await tasksService.list({
-            offset, limit, status,
+            offset, limit, status, search, scheduled,
             assignedTo: assigned_to,
             divisiId: divisi_id
         });
@@ -49,7 +49,7 @@ export const getById = async (req, res, next) => {
 
 export const create = async (req, res, next) => {
     try {
-        const { judul, deskripsi, assigned_to, divisi_id, priority, deadline, poin } = req.body;
+        const { judul, deskripsi, assigned_to, divisi_id, priority, scheduled_at, deadline, poin } = req.body;
         if (!hasTaskDivisionPermission(req.user, divisi_id)) {
             throw new ForbiddenError('Anda tidak berwenang membuat tugas untuk divisi ini.');
         }
@@ -66,7 +66,8 @@ export const create = async (req, res, next) => {
             assigned_to: assigneeId,
             divisi_id,
             priority,
-            deadline,
+            scheduled_at: scheduled_at || null,
+            deadline: deadline || null,
             ...(poin === undefined ? {} : { poin }),
             created_by: req.user.id,
         });
@@ -122,7 +123,7 @@ export const update = async (req, res, next) => {
                 throw new ForbiddenError('Anda tidak berwenang mengelola tugas di divisi ini.');
             }
         }
-        const { judul, deskripsi, assigned_to, divisi_id, priority, deadline, poin } = req.body;
+        const { judul, deskripsi, assigned_to, divisi_id, priority, scheduled_at, deadline, poin } = req.body;
         const targetDivisionId = divisi_id === undefined ? task.divisi_id : divisi_id;
         if (req.user.base_role !== 'admin' && !hasTaskDivisionPermission(req.user, targetDivisionId)) {
             throw new ForbiddenError('Anda tidak berwenang memindahkan tugas ke divisi ini.');
@@ -135,8 +136,16 @@ export const update = async (req, res, next) => {
             }
         }
         const updateData = Object.fromEntries(
-            Object.entries({ judul, deskripsi, assigned_to: assigneeId, divisi_id, priority, deadline, poin })
-                .filter(([, value]) => value !== undefined)
+            Object.entries({
+                judul,
+                deskripsi,
+                assigned_to: assigneeId,
+                divisi_id,
+                priority,
+                scheduled_at: scheduled_at === undefined ? undefined : (scheduled_at || null),
+                deadline: deadline === undefined ? undefined : (deadline || null),
+                poin,
+            }).filter(([, value]) => value !== undefined)
         );
         const data = await tasksService.update(req.params.id, updateData);
         return ApiResponse.success(res, data, 'Task berhasil diupdate');

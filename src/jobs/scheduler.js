@@ -1,7 +1,38 @@
+// src/jobs/scheduler.js
 import cron from 'node-cron';
 import { logger } from '../shared/logger.js';
 import { StaffAlatService } from '../modules/staff-alat/staffAlat.service.js';
 import { InventarisService } from '../modules/inventaris/inventaris.service.js';
+
+/**
+ * Satu kali pemindaian deadline. Idempoten: memanggilnya dua kali pada hari
+ * yang sama tidak menghasilkan duplikat notifikasi, jadi aman untuk cron yang
+ * kadang terkirim ulang.
+ *
+ * Dipakai oleh initScheduler() (proses panjang, mis. dev/VPS) dan oleh endpoint
+ * /api/v1/jobs/deadline-scan (Vercel, tempat in-process cron tidak hidup).
+ */
+export async function runDeadlineScan() {
+    const hasil = { sewa: false, peminjaman: false };
+
+    try {
+        const service = new StaffAlatService();
+        await service.markOverdueTransactions();
+        await service.scanDeadlinesAndNotify();
+        hasil.sewa = true;
+    } catch (err) {
+        logger.error({ err }, 'Staff-alat deadline scan failed');
+    }
+
+    try {
+        await new InventarisService().markOverduePeminjaman();
+        hasil.peminjaman = true;
+    } catch (err) {
+        logger.error({ err }, 'Peminjaman overdue scan failed');
+    }
+
+    return hasil;
+}
 
 /**
  * Initialize all background job schedules.
@@ -23,18 +54,7 @@ export function initScheduler() {
     // Staff alat: notifikasi deadline sewa — setiap hari 07:00
     cron.schedule('0 7 * * *', async () => {
         logger.info('Running staff-alat deadline scan...');
-        try {
-            const service = new StaffAlatService();
-            await service.markOverdueTransactions();
-            await service.scanDeadlinesAndNotify();
-        } catch (err) {
-            logger.error({ err }, 'Staff-alat deadline scan failed');
-        }
-        try {
-            await new InventarisService().markOverduePeminjaman();
-        } catch (err) {
-            logger.error({ err }, 'Peminjaman overdue scan failed');
-        }
+        await runDeadlineScan();
     });
 
     logger.info('📅 Background job scheduler initialized');

@@ -6,7 +6,7 @@ import { AppError, ConflictError, NotFoundError } from '../../shared/errors.js';
 const notificationService = new NotificationService();
 
 export class TasksService {
-    async list({ offset, limit, status, assignedTo, divisiId, createdBy }) {
+    async list({ offset, limit, status, assignedTo, divisiId, createdBy, search, scheduled }) {
         let query = supabaseAdmin
             .from('tasks')
             .select('*, assigned_user:assigned_to(id, full_name), creator:created_by(id, full_name), divisi:divisi_id(id, nama)', { count: 'exact' });
@@ -21,6 +21,8 @@ export class TasksService {
             }
         }
         if (assignedTo) query = query.eq('assigned_to', assignedTo);
+        if (search) query = query.ilike('judul', `%${search}%`);
+        if (scheduled === 'upcoming') query = query.gt('scheduled_at', new Date().toISOString());
 
         if (divisiId) {
             if (Array.isArray(divisiId)) query = query.in('divisi_id', divisiId);
@@ -62,13 +64,12 @@ export class TasksService {
         const { data, error } = await supabaseAdmin.from('tasks').insert(taskData).select().single();
         if (error) throw error;
 
-        // Auto-Notification if assigned to someone
         if (data.assigned_to) {
             try {
                 await notificationService.create({
                     userId: data.assigned_to,
-                    title: 'Tugas Baru Didelegasikan 📋',
-                    message: `Ketua memberikan tugas baru: "${data.judul}". Silakan cek Task Board.`,
+                    title: 'Tugas Baru Didelegasikan',
+                    message: `Ketua memberikan tugas baru: "${data.judul}". Silakan cek Papan Tugas.`,
                     type: 'info',
                     link: '/dashboard/tasks'
                 });
@@ -111,8 +112,8 @@ export class TasksService {
             try {
                 await notificationService.create({
                     userId: data.assigned_to,
-                    title: 'Tugas Diverifikasi! 🌟',
-                    message: `Kerja bagus! Tugas "${data.judul}" telah disetujui. Kamu mendapatkan poin XP!`,
+                    title: 'Tugas Diverifikasi',
+                    message: `Kerja bagus! Tugas "${data.judul}" telah disetujui. Kamu mendapatkan poin XP.`,
                     type: 'success',
                     link: '/dashboard/tasks'
                 });

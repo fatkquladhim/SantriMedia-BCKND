@@ -5,7 +5,6 @@ import { env } from './config/environment.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import { apiLimiter } from './middleware/rateLimiter.js';
 
-// Module routes
 import authRoutes from './modules/auth/auth.routes.js';
 import usersRoutes from './modules/users/users.routes.js';
 import rbacRoutes from './modules/rbac/rbac.routes.js';
@@ -21,17 +20,16 @@ import notificationsRoutes from './modules/notifications/notifications.routes.js
 import staffAlatRoutes from './modules/staff-alat/staffAlat.routes.js';
 import registrationsRoutes from './modules/admin-registrations/registrations.routes.js';
 
-
 import { authGuard } from './middleware/authGuard.js';
 import { accountActive } from './middleware/accountActive.js';
 import { profileComplete } from './middleware/profileComplete.js';
+import { cronGuard } from './middleware/cronGuard.js';
+import jobsRoutes from './jobs/jobs.routes.js';
 
-// CORS Allowlist with validation
 const allowedOrigins = env.frontendOrigins;
 
 const corsOptions = {
     origin: (origin, callback) => {
-        // Allow requests with no origin (mobile apps, curl, server-to-server)
         if (!origin) return callback(null, true);
 
         if (allowedOrigins.includes(origin)) {
@@ -43,12 +41,13 @@ const corsOptions = {
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization'],
-    maxAge: 86400, // 24 hours
+    maxAge: 86400,
 };
 
 const app = express();
 
-// ===== Global Middleware =====
+app.set('trust proxy', 1);
+
 app.use(helmet({
     contentSecurityPolicy: false, // API doesn't serve HTML
     crossOriginEmbedderPolicy: false,
@@ -57,7 +56,6 @@ app.use(cors(corsOptions));
 app.use(express.json({ limit: '10mb' }));
 app.use(apiLimiter);
 
-// ===== Health Check =====
 app.get('/', (req, res) => {
     res.send('<h1>Halo, Selamat Datang di API ERP PESANTREN</h1>');
 });
@@ -91,12 +89,8 @@ app.get('/api/health', (req, res) => {
     });
 });
 
-// ===== API Routes — v1 =====
-//
-// Urutan middleware: authGuard (verifikasi token) -> accountActive
-// (akun sudah disetujui admin?) -> profileComplete (profil lengkap?).
-// Modul auth dikecualikan karena harus tetap bisa diakses akun
-// yang belum disetujui.
+// Urutan middleware: authGuard -> accountActive -> profileComplete.
+// Modul auth dikecualikan agar tetap bisa diakses akun yang belum disetujui.
 app.use('/api/v1/auth', authRoutes);
 app.use('/api/v1/admin/registrations', authGuard, accountActive, registrationsRoutes);
 app.use('/api/v1/users', authGuard, accountActive, usersRoutes);
@@ -108,14 +102,14 @@ app.use('/api/v1/grading', authGuard, accountActive, profileComplete, gradingRou
 app.use('/api/v1/divisi', authGuard, accountActive, divisiRoutes);
 app.use('/api/v1/ai', authGuard, accountActive, profileComplete, aiRoutes);
 app.use('/api/v1/notifications', authGuard, accountActive, profileComplete, notificationsRoutes);
-// Upload: avatar diizinkan saat onboarding (profil belum lengkap);
-// gate profileComplete dipasang per-route di upload.routes.js.
+// Upload avatar diizinkan saat onboarding; gate profileComplete dipasang per-route di upload.routes.js.
 app.use('/api/v1/upload', authGuard, accountActive, uploadRoutes);
 app.use('/api/v1/search', authGuard, accountActive, profileComplete, searchRoutes);
 app.use('/api/v1/staff-alat', authGuard, accountActive, profileComplete, staffAlatRoutes);
 
+// Dipanggil Vercel Cron (Bearer CRON_SECRET), bukan oleh user.
+app.use('/api/v1/jobs', cronGuard, jobsRoutes);
 
-// ===== 404 Handler =====
 app.use((req, res) => {
     res.status(404).json({
         success: false,
@@ -123,7 +117,6 @@ app.use((req, res) => {
     });
 });
 
-// ===== Global Error Handler (must be last) =====
 app.use(errorHandler);
 
 export default app;

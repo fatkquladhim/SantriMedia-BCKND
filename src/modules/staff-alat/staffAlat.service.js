@@ -19,9 +19,7 @@ function daysBetween(fromStr, toStr) {
 }
 
 export class StaffAlatService {
-    // ============================================================
     // Profil & Kas
-    // ============================================================
 
     async getProfil() {
         const { data, error } = await supabaseAdmin
@@ -70,9 +68,7 @@ export class StaffAlatService {
         return Number(data.saldo) || 0;
     }
 
-    // ============================================================
     // Ledger kas
-    // ============================================================
 
     async listKas({ offset, limit, sumber, sewaId }) {
         let query = supabaseAdmin
@@ -124,9 +120,7 @@ export class StaffAlatService {
         return Number(data) || 0;
     }
 
-    // ============================================================
     // Harga Sewa (Tarif)
-    // ============================================================
 
     async listHargaSewa({ offset, limit, kategori }) {
         let query = supabaseAdmin.from('harga_sewa_alat').select('*', { count: 'exact' });
@@ -199,9 +193,7 @@ export class StaffAlatService {
         return null;
     }
 
-    // ============================================================
     // Sewa / Peminjaman
-    // ============================================================
 
     async listSewa({ offset, limit, status, statusPengembalian, jenis, search }) {
         let query = supabaseAdmin.from('sewa_alat')
@@ -428,9 +420,7 @@ export class StaffAlatService {
         return data;
     }
 
-    // ============================================================
     // Notifikasi deadline
-    // ============================================================
 
     /** Notifikasi ke semua user staf_alat untuk transaksi dengan deadline <= 1 hari. */
     async notifyDeadlineForSewa(sewa) {
@@ -545,9 +535,7 @@ export class StaffAlatService {
         return data || [];
     }
 
-    // ============================================================
-    // Import tarif (Excel) — batch upsert
-    // ============================================================
+    // Import tarif (Excel): batch upsert
 
     async importHargaSewa(items) {
         const imported = [];

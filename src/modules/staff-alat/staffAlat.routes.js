@@ -23,9 +23,6 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
 
 router.use(permissionGuard('staf_alat'));
 
-// ===== Semua route modul staff-alat: authGuard + permissionGuard('staf_alat') =====
-// Admin bypass otomatis via permissionGuard.
-
 // Profil & Kas
 router.get('/profil', C.getProfil);
 router.put('/profil', validate(profilUpdateValidation), C.updateProfil);

@@ -4,9 +4,7 @@ import { parsePagination } from '../../shared/pagination.js';
 
 const staffAlatService = new StaffAlatService();
 
-// ============================================================
 // Profil & Kas
-// ============================================================
 
 export const getProfil = async (req, res, next) => {
     try {
@@ -91,9 +89,7 @@ export const getSewaLedger = async (req, res, next) => {
     } catch (err) { next(err); }
 };
 
-// ============================================================
 // Harga Sewa (Tarif)
-// ============================================================
 
 export const listHargaSewa = async (req, res, next) => {
     try {
@@ -136,9 +132,7 @@ export const importHargaSewa = async (req, res, next) => {
     } catch (err) { next(err); }
 };
 
-// ============================================================
 // Sewa / Peminjaman
-// ============================================================
 
 export const listSewa = async (req, res, next) => {
     try {
@@ -196,9 +190,7 @@ export const updateSewaReturnStatus = async (req, res, next) => {
     } catch (err) { next(err); }
 };
 
-// ============================================================
 // Dashboard stats
-// ============================================================
 
 export const getDashboardStats = async (req, res, next) => {
     try {

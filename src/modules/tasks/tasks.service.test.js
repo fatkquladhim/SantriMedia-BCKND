@@ -95,7 +95,7 @@ test('task points are optional, positive integers, and normalized from form inpu
     }
 });
 
-test('task creation persists the configured points and division', async (t) => {
+test('task creation persists the configured points, division, and scheduled_at', async (t) => {
     const originalCreate = TasksService.prototype.create;
     let createdTask;
     TasksService.prototype.create = async task => {
@@ -121,9 +121,11 @@ test('task creation persists the configured points and division', async (t) => {
 
     await TasksController.create({
         body: {
-            judul: 'Dokumentasi acara',
+            judul: 'Dokumentasi acara bulan depan',
             divisi_id: '00000000-0000-4000-8000-000000000001',
             poin: 25,
+            scheduled_at: '2026-12-25T08:00:00.000Z',
+            deadline: '2026-12-30T17:00:00.000Z',
         },
         user: { id: 'admin-id', base_role: 'admin' },
     }, response, error => {
@@ -133,4 +135,25 @@ test('task creation persists the configured points and division', async (t) => {
     assert.equal(response.statusCode, 201);
     assert.equal(createdTask.divisi_id, '00000000-0000-4000-8000-000000000001');
     assert.equal(createdTask.poin, 25);
+    assert.equal(createdTask.scheduled_at, '2026-12-25T08:00:00.000Z');
+});
+
+test('scheduled_at accepts future dates and rejects deadline earlier than scheduled_at', async () => {
+    const validScheduled = {
+        judul: 'Liputan bulan depan',
+        divisi_id: '00000000-0000-4000-8000-000000000001',
+        scheduled_at: '2026-12-25T08:00:00.000Z',
+        deadline: '2026-12-30T17:00:00.000Z',
+    };
+    assert.deepEqual(await getValidationErrors(createTaskValidation, validScheduled), []);
+
+    const invalidRange = {
+        judul: 'Jadwal terbalik',
+        divisi_id: '00000000-0000-4000-8000-000000000001',
+        scheduled_at: '2026-12-30T08:00:00.000Z',
+        deadline: '2026-12-25T17:00:00.000Z',
+    };
+    const errors = await getValidationErrors(createTaskValidation, invalidRange);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0].msg, /Deadline tidak boleh lebih awal/i);
 });
