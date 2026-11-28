@@ -30,7 +30,7 @@ export function invalidateUserCache(userId) {
 /**
  * Layer 1: verifikasi JWT lalu attaching user ke request.
  *  1. JWT diverifikasi lokal via JWKS (tanpa panggilan jaringan ke Auth)
- *  2. Profil + permission diambil dalam satu query
+ *  2. Query profil dan permission berjalan paralel
  *  3. Hasil di-cache 60 detik
  */
 export const authGuard = async (req, res, next) => {
@@ -62,26 +62,27 @@ export const authGuard = async (req, res, next) => {
 
         // Proyeksi HARUS memuat seluruh kolom yang dipakai di bawah,
         // termasuk kolom yang akan ditambahkan ke req.user.
-        const { data: profile, error } = await supabaseAdmin
-            .from('profiles')
-            .select(`
-                id, email, full_name, base_role, status, email_verified,
-                is_profile_complete, nomor_induk, rejection_reason,
-                total_poin, avatar_url, bio, alamat, no_hp,
-                divisi_id, divisi:divisi_id ( id, nama )
+        const [{ data: profile, error }, { data: permissions, error: permError }] = await Promise.all([
+            supabaseAdmin
+                .from('profiles')
+                .select(`
+                    id, email, full_name, base_role, status, email_verified,
+                    is_profile_complete, nomor_induk, rejection_reason,
+                    total_poin, avatar_url, bio, alamat, no_hp,
+                    divisi_id, divisi:divisi_id ( id, nama )
             `)
-            .eq('id', userId)
-            .single();
+                .eq('id', userId)
+                .single(),
+            supabaseAdmin
+                .from('user_permissions')
+                .select('permission, target_id')
+                .eq('user_id', userId),
+        ]);
 
         if (error || !profile) {
             logger.warn({ userId, code: error?.code }, 'Profile not found');
             return res.status(401).json({ success: false, message: 'User profile not found' });
         }
-
-        const { data: permissions, error: permError } = await supabaseAdmin
-            .from('user_permissions')
-            .select('permission, target_id')
-            .eq('user_id', userId);
 
         if (permError) {
             logger.warn({ userId, code: permError.code }, 'Gagal memuat permission');

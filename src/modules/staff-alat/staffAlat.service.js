@@ -228,7 +228,7 @@ export class StaffAlatService {
      * @param {string} jenis — 'Penyewaan' | 'Peminjaman'
      */
     async resolveItemPrices(items, kategori, jenis, actorId = null) {
-        const alatIds = items.map((i) => i.alat_id);
+        const alatIds = [...new Set(items.map(item => item.alat_id))];
         const { data: alatList, error } = await supabaseAdmin
             .from('inventaris_alat')
             .select('id, nama, kategori, kondisi, jumlah')
@@ -243,6 +243,15 @@ export class StaffAlatService {
 
         const alatMap = new Map((alatList || []).map((a) => [a.id, a]));
 
+        const prices = new Map();
+        if (jenis === 'Penyewaan') {
+            for (let offset = 0; offset < alatIds.length; offset += 8) {
+                const batch = alatIds.slice(offset, offset + 8);
+                const matches = await Promise.all(batch.map(id => this.findPrice(alatMap.get(id), kategori)));
+                batch.forEach((id, index) => prices.set(id, matches[index]));
+            }
+        }
+
         const resolved = [];
         let total = 0;
         for (const item of items) {
@@ -251,7 +260,7 @@ export class StaffAlatService {
 
             let unitPrice = 0;
             if (jenis === 'Penyewaan') {
-                const price = await this.findPrice(alat, kategori);
+                const price = prices.get(item.alat_id);
                 if (!price) {
                     logger.warn({ alatId: item.alat_id, alat: alat?.nama, kategori }, 'Sewa: tidak ada tarif cocok, harga dianggap 0');
                 }
@@ -515,14 +524,25 @@ export class StaffAlatService {
 
     /** Statistik untuk dashboard staff alat. */
     async getDashboardStats() {
-        const [{ data: alat }, { data: sewa }, profil] = await Promise.all([
-            supabaseAdmin.from('inventaris_alat').select('id, nama, gambar, kategori, kondisi, jumlah, jumlah_tersedia, is_available, is_enabled'),
-            supabaseAdmin
-                .from('sewa_alat')
-                .select('*, items:sewa_alat_items(*, alat:alat_id(id, nama, gambar, kategori, kondisi, jumlah))'),
-            this.getProfil(),
+        async function readPages(query) {
+            const rows = [];
+            const size = 200;
+            for (let offset = 0; ; offset += size) {
+                const { data, error } = await query().order('id').range(offset, offset + size - 1);
+                if (error) throw error;
+                rows.push(...data);
+                if (data.length < size) return rows;
+            }
+        }
+        const [alat, sewa, saldo] = await Promise.all([
+            readPages(() => supabaseAdmin.from('inventaris_alat')
+                .select('id, nama, gambar, kondisi, jumlah')),
+            readPages(() => supabaseAdmin.from('sewa_alat')
+                .select('id, nama_penyewa, jenis, kategori, tanggal_pengembalian, harga_sewa, status, status_pengembalian, items:sewa_alat_items(id, sewa_id, alat_id, nama_alat, jumlah, alat:alat_id(id, nama))')
+                .eq('status_pengembalian', 'Belum Mengembalikan')),
+            this.getKasSaldo(),
         ]);
-        return { alat: alat || [], sewa: sewa || [], uangAlat: Number(profil.uang_alat) || 0 };
+        return { alat, sewa, uangAlat: saldo };
     }
 
     /** Helper lokal untuk dipakai dashboard. */
