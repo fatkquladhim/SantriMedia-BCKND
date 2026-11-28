@@ -59,7 +59,14 @@ export class TasksService {
             .maybeSingle();
         if (error) throw error;
         if (!data) throw new NotFoundError('Pengguna penerima');
-        return data;
+
+        const { data: permissions, error: permError } = await supabaseAdmin
+            .from('user_permissions')
+            .select('permission, target_id')
+            .eq('user_id', id);
+        if (permError) throw permError;
+
+        return { ...data, permissions: permissions || [] };
     }
 
     async create(taskData) {

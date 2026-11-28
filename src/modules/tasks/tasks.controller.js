@@ -19,9 +19,14 @@ export const list = async (req, res, next) => {
                 .map(p => p.target_id) || [];
             const isKetua = req.user.dynamic_permissions?.includes('ketua_divisi');
             if (isKetua) {
-                // Scope ditentukan server: ?divisi_id= kiriman klien tidak pernah dipercaya.
-                divisi_id = scopedDivisiIds.length > 0 ? scopedDivisiIds : req.user.divisi_id;
-                if (!divisi_id) return ApiResponse.paginated(res, [], { page, limit, total: 0 });
+                if (assigned_to === req.user.id) {
+                    // Ketua Divisi mengambil daftar tugas yang langsung diberikan kepadanya.
+                    divisi_id = null;
+                } else {
+                    // Scope ditentukan server: ?divisi_id= kiriman klien tidak pernah dipercaya.
+                    divisi_id = scopedDivisiIds.length > 0 ? scopedDivisiIds : req.user.divisi_id;
+                    if (!divisi_id) return ApiResponse.paginated(res, [], { page, limit, total: 0 });
+                }
             } else {
                 // User biasa: HANYA tugas yang ditugaskan kepadanya.
                 assigned_to = req.user.id;
@@ -85,6 +90,9 @@ export const updateStatus = async (req, res, next) => {
         const isScopedLeader = hasTaskDivisionPermission(user, task.divisi_id);
 
         if (status === 'done') {
+            if (!isAdmin && task.assigned_to === user.id) {
+                throw new ForbiddenError('Anda tidak dapat menyetujui (ACC) tugas milik sendiri; tunggu verifikasi Admin.');
+            }
             if ((!isAdmin && !isScopedLeader) || task.status !== 'review') {
                 throw new ForbiddenError('Tugas hanya dapat disetujui oleh admin atau ketua divisi yang berwenang setelah masuk tahap review.');
             }
@@ -95,10 +103,9 @@ export const updateStatus = async (req, res, next) => {
         } else if (status === 'in_progress') {
             const leaderRevision = isAdmin || isScopedLeader;
             const memberClaim = task.status === 'todo' &&
-                task.divisi_id === user.divisi_id &&
                 (isUserTaskAssignee(user, task) ||
-                    (!task.assigned_to && task.divisi_id && task.divisi_id === user.divisi_id));
-            const revision = task.status === 'review' && leaderRevision;
+                    (!task.assigned_to && task.divisi_id && (task.divisi_id === user.divisi_id || hasTaskDivisionPermission(user, task.divisi_id))));
+            const revision = task.status === 'review' && leaderRevision && (isAdmin || task.assigned_to !== user.id);
             if (!memberClaim && !revision) {
                 throw new ForbiddenError('Anda tidak berwenang mengambil atau mengembalikan tugas ini ke tahap pengerjaan.');
             }

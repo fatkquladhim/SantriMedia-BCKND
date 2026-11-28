@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { validationResult } from 'express-validator';
 import { supabaseAdmin } from '../../config/supabase.js';
-import { AppError, ConflictError } from '../../shared/errors.js';
+import { AppError, ConflictError, ForbiddenError } from '../../shared/errors.js';
 import * as TasksController from './tasks.controller.js';
 import { TasksService } from './tasks.service.js';
 import { canViewTask, isTaskAssigneeInDivision } from './taskAccess.js';
@@ -190,4 +190,117 @@ test('submitEvidenceValidation requires a valid Drive URL and accepts metadata',
         show_in_portfolio: true,
         evidence_note: 'Revisi versi 2 sudah diperbaiki',
     }), []);
+});
+
+test('ketua divisi can start a task assigned to them and is blocked from self-approving it', async (t) => {
+    const originalGetById = TasksService.prototype.getById;
+    const originalUpdateStatus = TasksService.prototype.updateStatus;
+
+    let currentMockTask = {
+        id: 'task-ketua',
+        status: 'todo',
+        assigned_to: 'ketua-id',
+        divisi_id: 'div-media',
+    };
+
+    TasksService.prototype.getById = async () => currentMockTask;
+    TasksService.prototype.updateStatus = async (id, status) => ({ id, status });
+    t.after(() => {
+        TasksService.prototype.getById = originalGetById;
+        TasksService.prototype.updateStatus = originalUpdateStatus;
+    });
+
+    const ketuaUser = {
+        id: 'ketua-id',
+        base_role: 'user',
+        divisi_id: 'div-other',
+        permissions: [{ permission: 'ketua_divisi', target_id: 'div-media' }],
+    };
+
+    const res = {
+        statusCode: 200,
+        body: null,
+        status(code) { this.statusCode = code; return this; },
+        json(payload) { this.body = payload; return this; },
+    };
+
+    await TasksController.updateStatus({
+        params: { id: 'task-ketua' },
+        body: { status: 'in_progress' },
+        user: ketuaUser,
+    }, res, err => { throw err; });
+
+    assert.equal(res.body?.data?.status, 'in_progress');
+
+    currentMockTask = { ...currentMockTask, status: 'review' };
+    let selfApproveErr = null;
+    await TasksController.updateStatus({
+        params: { id: 'task-ketua' },
+        body: { status: 'done' },
+        user: ketuaUser,
+    }, res, err => { selfApproveErr = err; });
+    assert.ok(selfApproveErr instanceof ForbiddenError);
+
+    const adminRes = {
+        statusCode: 200,
+        body: null,
+        status(code) { this.statusCode = code; return this; },
+        json(payload) { this.body = payload; return this; },
+    };
+    await TasksController.updateStatus({
+        params: { id: 'task-ketua' },
+        body: { status: 'done' },
+        user: { id: 'admin-id', base_role: 'admin' },
+    }, adminRes, err => { throw err; });
+    assert.equal(adminRes.body?.data?.status, 'done');
+});
+
+test('ketua divisi can claim an unassigned open task in their division via target_id or divisi_id', async (t) => {
+    const originalGetById = TasksService.prototype.getById;
+    const originalUpdateStatus = TasksService.prototype.updateStatus;
+
+    TasksService.prototype.getById = async () => ({
+        id: 'task-open',
+        status: 'todo',
+        assigned_to: null,
+        divisi_id: 'div-media',
+    });
+    TasksService.prototype.updateStatus = async (id, status) => ({ id, status });
+    t.after(() => {
+        TasksService.prototype.getById = originalGetById;
+        TasksService.prototype.updateStatus = originalUpdateStatus;
+    });
+
+    const createRes = () => ({
+        statusCode: 200,
+        body: null,
+        status(code) { this.statusCode = code; return this; },
+        json(payload) { this.body = payload; return this; },
+    });
+
+    const resByPerm = createRes();
+    await TasksController.updateStatus({
+        params: { id: 'task-open' },
+        body: { status: 'in_progress' },
+        user: {
+            id: 'ketua-perm-id',
+            base_role: 'user',
+            divisi_id: 'div-other',
+            permissions: [{ permission: 'ketua_divisi', target_id: 'div-media' }],
+        },
+    }, resByPerm, err => { throw err; });
+    assert.equal(resByPerm.body?.data?.status, 'in_progress');
+
+    const resByDiv = createRes();
+    await TasksController.updateStatus({
+        params: { id: 'task-open' },
+        body: { status: 'in_progress' },
+        user: {
+            id: 'ketua-div-id',
+            base_role: 'user',
+            divisi_id: 'div-media',
+            permissions: [{ permission: 'ketua_divisi', target_id: null }],
+        },
+    }, resByDiv, err => { throw err; });
+    assert.equal(resByDiv.body?.data?.status, 'in_progress');
 });

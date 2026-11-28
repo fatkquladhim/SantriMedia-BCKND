@@ -1,6 +1,6 @@
 {
     "name": "erp-pesantren-backend",
-    "version": "1.21.0",
+    "version": "1.22.0",
     "description": "Backend API for ERP Multimedia Pesantren Terpadu (AI Agent-based)",
     "main": "src/server.js",
     "type": "module",

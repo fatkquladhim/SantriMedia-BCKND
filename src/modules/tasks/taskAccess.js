@@ -1,24 +1,37 @@
 export function hasTaskDivisionPermission(user, divisionId) {
     if (user?.base_role === 'admin') return true;
     if (!divisionId) return false;
+    const targetDiv = String(divisionId).toLowerCase();
 
     return (user?.permissions || []).some(
-        permission => permission.permission === 'ketua_divisi' &&
-            permission.target_id === divisionId
+        permission => permission.permission === 'ketua_divisi' && (
+            (permission.target_id && String(permission.target_id).toLowerCase() === targetDiv) ||
+            (!permission.target_id && user?.divisi_id && String(user.divisi_id).toLowerCase() === targetDiv)
+        )
     );
 }
 
 export function isTaskAssigneeInDivision(assignee, divisionId) {
-    return Boolean(
-        divisionId &&
-        assignee?.divisi_id &&
-        String(assignee.divisi_id).toLowerCase() === String(divisionId).toLowerCase()
+    if (!divisionId) return false;
+    const targetDiv = String(divisionId).toLowerCase();
+    if (assignee?.divisi_id && String(assignee.divisi_id).toLowerCase() === targetDiv) {
+        return true;
+    }
+    return (assignee?.permissions || []).some(
+        permission => permission.permission === 'ketua_divisi' &&
+            permission.target_id &&
+            String(permission.target_id).toLowerCase() === targetDiv
     );
 }
 
 export function isUserTaskAssignee(user, task) {
-    return Boolean(user?.id && task.assigned_to === user.id &&
-        isTaskAssigneeInDivision(user, task.divisi_id));
+    return Boolean(
+        user?.id &&
+        task.assigned_to === user.id &&
+        (user.base_role === 'admin' ||
+            isTaskAssigneeInDivision(user, task.divisi_id) ||
+            hasTaskDivisionPermission(user, task.divisi_id))
+    );
 }
 
 export function canViewTask(user, task) {
