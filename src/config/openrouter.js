@@ -1,29 +1,150 @@
-/**
- * OpenRouter AI Client
- * Referensi Context7: /websites/openrouter_ai — fetch-based chat completions
- */
+import net from 'node:net';
 import { env } from './environment.js';
+import { AppError } from '../shared/errors.js';
 import { logger } from '../shared/logger.js';
 
-const OPENROUTER_BASE_URL = 'https://openrouter.ai/api/v1';
+const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+const NON_CHAT_MODEL_PATTERN = /(decision|embed|whisper|tts|dall-e|moderation|rerank)/i;
+
+function isPrivateOrLocalIp(host) {
+    const clean = host.replace(/^\[|\]$/g, '').toLowerCase();
+    const ipVersion = net.isIP(clean);
+    if (ipVersion === 4) {
+        const [a, b] = clean.split('.').map(Number);
+        if (a === 0 || a === 10 || a === 127) return true;
+        if (a === 169 && b === 254) return true;
+        if (a === 172 && b >= 16 && b <= 31) return true;
+        if (a === 192 && b === 168) return true;
+        if (a === 100 && b >= 64 && b <= 127) return true;
+        return false;
+    }
+    if (ipVersion === 6) {
+        if (clean === '::1' || clean === '::' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80')) {
+            return true;
+        }
+        if (clean.startsWith('::ffff:')) {
+            return isPrivateOrLocalIp(clean.slice(7));
+        }
+        return false;
+    }
+    return false;
+}
 
 /**
- * Send a chat completion request to OpenRouter.
- * @param {Array<{role: string, content: string}>} messages
- * @param {object} options
- * @param {string} [options.model] — Override default model
- * @param {number} [options.temperature] — 0-2
- * @param {number} [options.max_tokens]
- * @returns {Promise<string>} — The assistant's reply content
+ * Validasi Base URL AI milik pengguna (BYOK) untuk mencegah SSRF ke jaringan internal/metadata.
+ * Mengizinkan HTTPS publik selalu, dan http://localhost hanya saat non-production.
  */
+export function validateAiBaseUrl(rawUrl, nodeEnv = env.nodeEnv) {
+    const candidate = (rawUrl || DEFAULT_BASE_URL).trim();
+    let parsed;
+    try {
+        parsed = new URL(candidate);
+    } catch {
+        throw new AppError('URL endpoint AI tidak valid.', 400);
+    }
+
+    if (parsed.username || parsed.password) {
+        throw new AppError('URL endpoint AI tidak boleh menyertakan kredensial.', 400);
+    }
+
+    const hostname = parsed.hostname.toLowerCase();
+    const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+    const isDevLocal = nodeEnv !== 'production' && isLocalHost && (parsed.protocol === 'http:' || parsed.protocol === 'https:');
+
+    if (!isDevLocal) {
+        if (parsed.protocol !== 'https:') {
+            throw new AppError('URL endpoint AI harus menggunakan HTTPS.', 400);
+        }
+        if (isLocalHost || hostname.endsWith('.local') || hostname.endsWith('.internal') || isPrivateOrLocalIp(hostname)) {
+            throw new AppError('URL endpoint AI tidak boleh mengarah ke alamat lokal atau jaringan internal.', 400);
+        }
+    }
+
+    const pathname = parsed.pathname
+        .replace(/\/chat\/completions\/?$/i, '')
+        .replace(/\/+$/, '');
+    return `${parsed.origin}${pathname}`;
+}
+
+export function isSupportedChatModel(entry) {
+    const id = typeof entry === 'string' ? entry : String(entry?.id || '');
+    if (!id || NON_CHAT_MODEL_PATTERN.test(id)) return false;
+
+    const outputModalities = entry?.architecture?.output_modalities;
+    if (Array.isArray(outputModalities) && outputModalities.length > 0 && !outputModalities.includes('text')) {
+        return false;
+    }
+    return true;
+}
+
+export function extractAiConfig(req) {
+    const headerUrl = typeof req.get === 'function' ? req.get('x-ai-base-url') : req.headers?.['x-ai-base-url'];
+    const headerKey = typeof req.get === 'function' ? req.get('x-ai-api-key') : req.headers?.['x-ai-api-key'];
+    const headerModel = typeof req.get === 'function' ? req.get('x-ai-model') : req.headers?.['x-ai-model'];
+
+    const baseUrl = String(req.body?.base_url ?? headerUrl ?? '').trim() || DEFAULT_BASE_URL;
+    const apiKey = String(req.body?.api_key ?? headerKey ?? '').trim();
+    const model = String(req.body?.model ?? headerModel ?? '').trim() || env.openRouter.model;
+
+    return {
+        baseUrl: validateAiBaseUrl(baseUrl),
+        apiKey,
+        model,
+    };
+}
+
+export async function listAiModels(aiConfig = {}) {
+    const baseUrl = validateAiBaseUrl(aiConfig.baseUrl || DEFAULT_BASE_URL);
+    const apiKey = String(aiConfig.apiKey || '').trim();
+    const headers = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const response = await fetch(`${baseUrl}/models`, {
+        method: 'GET',
+        redirect: 'error',
+        signal: AbortSignal.timeout(15000),
+        headers,
+    });
+
+    if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new AppError(
+            `Gagal memuat daftar model (${response.status}): ${errorData?.error?.message || response.statusText}`,
+            response.status >= 400 && response.status < 500 ? 400 : 502
+        );
+    }
+
+    const payload = await response.json();
+    const rawList = Array.isArray(payload?.data) ? payload.data : [];
+
+    return rawList
+        .filter(isSupportedChatModel)
+        .map((m) => ({
+            id: String(m.id),
+            name: String(m.name || m.id),
+            is_free: String(m.id) === 'openrouter/free' || String(m.id).endsWith(':free'),
+        }))
+        .sort((a, b) => Number(b.is_free) - Number(a.is_free) || a.id.localeCompare(b.id))
+        .slice(0, 150);
+}
+
 export async function chatCompletion(messages, options = {}) {
-    const model = options.model || env.openRouter.model;
+    const aiConfig = options.aiConfig || {};
+    const apiKey = String(aiConfig.apiKey || '').trim();
+    if (!apiKey) {
+        throw new AppError('API Key AI belum dikonfigurasi. Masukkan Base URL, API Key, dan Model pada halaman Asisten AI.', 400);
+    }
+
+    const baseUrl = validateAiBaseUrl(aiConfig.baseUrl || DEFAULT_BASE_URL);
+    const model = String(aiConfig.model || options.model || env.openRouter.model).trim();
 
     try {
-        const response = await fetch(`${OPENROUTER_BASE_URL}/chat/completions`, {
+        const response = await fetch(`${baseUrl}/chat/completions`, {
             method: 'POST',
+            redirect: 'error',
+            signal: AbortSignal.timeout(20000),
             headers: {
-                'Authorization': `Bearer ${env.openRouter.apiKey}`,
+                'Authorization': `Bearer ${apiKey}`,
                 'HTTP-Referer': env.openRouter.appUrl,
                 'X-Title': env.openRouter.appName,
                 'Content-Type': 'application/json',
@@ -39,32 +160,36 @@ export async function chatCompletion(messages, options = {}) {
 
         if (!response.ok) {
             const errorData = await response.json().catch(() => ({}));
-            throw new Error(
-                `OpenRouter API error ${response.status}: ${errorData?.error?.message || response.statusText}`
+            const upstreamMsg = errorData?.error?.message || response.statusText;
+            if (response.status === 400 && /(decisions model|cannot be used with the chat\/completions|not a chat model)/i.test(String(upstreamMsg))) {
+                throw new AppError(
+                    `Model "${model}" bukan model chat (/chat/completions). Gunakan model chat seperti "openrouter/free" atau "google/gemini-2.0-flash-001", atau tekan "Muat Model" untuk memilih model yang kompatibel.`,
+                    400
+                );
+            }
+            throw new AppError(
+                `Endpoint AI error ${response.status}: ${upstreamMsg}`,
+                response.status >= 400 && response.status < 500 ? 400 : 502
             );
         }
 
         const data = await response.json();
         return data.choices?.[0]?.message?.content || '';
     } catch (error) {
-        logger.error({ err: error, model }, 'OpenRouter chat completion failed');
+        logger.error({ message: error?.message, baseUrl, model }, 'AI BYOK chat completion failed');
         throw error;
     }
 }
 
-/**
- * Send a structured JSON request (forces JSON output).
- */
 export async function chatCompletionJSON(messages, options = {}) {
     const raw = await chatCompletion(messages, options);
 
-    // Try to parse JSON from the response
     try {
         const jsonMatch = raw.match(/```json\s*([\s\S]*?)```/) || raw.match(/\{[\s\S]*\}/);
         const jsonStr = jsonMatch ? (jsonMatch[1] || jsonMatch[0]) : raw;
         return JSON.parse(jsonStr.trim());
     } catch {
-        logger.warn({ raw }, 'Failed to parse AI response as JSON, returning raw');
+        logger.warn({ rawLength: raw.length }, 'Failed to parse AI response as JSON, returning raw');
         return { raw };
     }
 }

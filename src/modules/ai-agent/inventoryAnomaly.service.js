@@ -13,7 +13,7 @@ export class InventoryAnomalyService {
     /**
      * Detect anomalies in current borrow situations.
      */
-    async detectAnomalies() {
+    async detectAnomalies(aiConfig = {}) {
         // 1. Fetch active borrows (approved/terlambat tapi belum dikembalikan)
         const { data: activeBorrows } = await supabaseAdmin
             .from('peminjaman_alat')
@@ -73,7 +73,7 @@ Jawab dalam format JSON:
 
         const result = await chatCompletionJSON([
             { role: 'system', content: prompt }
-        ], { max_tokens: 2048 });
+        ], { max_tokens: 2048, aiConfig });
 
         logger.info({ anomalies: result }, 'AI Inventory anomaly detection');
         return result;

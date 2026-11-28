@@ -1,6 +1,8 @@
 import { body } from 'express-validator';
 import { TASK_STATUSES, TASK_PRIORITIES } from '../../config/constants.js';
 
+const EVIDENCE_TYPES = ['foto', 'video', 'desain', 'dokumen', 'lainnya'];
+
 const validateDeadlineAfterSchedule = body('deadline').custom((deadline, { req }) => {
     if (!deadline || !req.body.scheduled_at) return true;
     const startMs = Date.parse(req.body.scheduled_at);
@@ -37,8 +39,20 @@ export const updateTaskValidation = [
 
 export const updateStatusValidation = [
     body('status').isIn(TASK_STATUSES).withMessage(`Status harus: ${TASK_STATUSES.join(', ')}`),
+    body('revision_note').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 2000 }).withMessage('Catatan revisi maksimal 2000 karakter'),
 ];
 
 export const submitEvidenceValidation = [
-    body('evidence_url').isURL().withMessage('Evidence URL tidak valid'),
+    body('evidence_url').isURL({ require_protocol: true }).withMessage('Link Google Drive atau tautan hasil tugas wajib diisi dan valid'),
+    body('evidence_file_id').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 200 }),
+    body('evidence_mime_type').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 200 }),
+    body('evidence_name').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 300 }),
+    body('evidence_note').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 2000 }).withMessage('Catatan penyerahan maksimal 2000 karakter'),
+    body('evidence_type').optional({ nullable: true, checkFalsy: true }).isIn(EVIDENCE_TYPES).withMessage(`Tipe karya harus: ${EVIDENCE_TYPES.join(', ')}`),
+    body('show_in_portfolio').optional().isBoolean().withMessage('show_in_portfolio harus boolean').toBoolean(),
+];
+
+export const createTaskCommentValidation = [
+    body('body').trim().notEmpty().withMessage('Komentar tidak boleh kosong').isLength({ max: 2000 }).withMessage('Komentar maksimal 2000 karakter'),
+    body('comment_type').optional().isIn(['comment', 'revision', 'submission', 'approval']).withMessage('Tipe komentar tidak valid'),
 ];

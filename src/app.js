@@ -19,6 +19,8 @@ import searchRoutes from './modules/search/search.routes.js';
 import notificationsRoutes from './modules/notifications/notifications.routes.js';
 import staffAlatRoutes from './modules/staff-alat/staffAlat.routes.js';
 import registrationsRoutes from './modules/admin-registrations/registrations.routes.js';
+import driveRoutes from './modules/drive/drive.routes.js';
+import portfolioRoutes from './modules/portfolio/portfolio.routes.js';
 
 import { authGuard } from './middleware/authGuard.js';
 import { accountActive } from './middleware/accountActive.js';
@@ -40,7 +42,7 @@ const corsOptions = {
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-AI-Base-Url', 'X-AI-Api-Key', 'X-AI-Model'],
     maxAge: 86400,
 };
 
@@ -76,6 +78,8 @@ app.get('/info', (req, res) => {
             search: '/api/v1/search',
             'staff-alat': '/api/v1/staff-alat',
             'admin/registrations': '/api/v1/admin/registrations',
+            drive: '/api/v1/drive',
+            portfolio: '/api/v1/portfolio',
         }
     });
 });
@@ -106,6 +110,8 @@ app.use('/api/v1/notifications', authGuard, accountActive, profileComplete, noti
 app.use('/api/v1/upload', authGuard, accountActive, uploadRoutes);
 app.use('/api/v1/search', authGuard, accountActive, profileComplete, searchRoutes);
 app.use('/api/v1/staff-alat', authGuard, accountActive, profileComplete, staffAlatRoutes);
+app.use('/api/v1/drive', driveRoutes);
+app.use('/api/v1/portfolio', portfolioRoutes);
 
 // Dipanggil Vercel Cron (Bearer CRON_SECRET), bukan oleh user.
 app.use('/api/v1/jobs', cronGuard, jobsRoutes);

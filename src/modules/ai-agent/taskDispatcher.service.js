@@ -16,7 +16,7 @@ export class TaskDispatcherService {
      * @param {string} taskDescription — the task to be assigned
      * @returns {Promise<object>} — AI recommendation
      */
-    async recommendAssignment(divisiId, taskDescription) {
+    async recommendAssignment(divisiId, taskDescription, aiConfig = {}) {
         // 1. Fetch active workload for all members in the divisi
         const { data: members } = await supabaseAdmin
             .from('profiles')
@@ -75,7 +75,7 @@ Jawab dalam format JSON:
 
         const result = await chatCompletionJSON([
             { role: 'system', content: prompt }
-        ]);
+        ], { aiConfig });
 
         logger.info({ divisiId, recommendation: result }, 'AI Task Dispatcher recommendation');
         return result;

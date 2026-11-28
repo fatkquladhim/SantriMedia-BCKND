@@ -6,7 +6,7 @@ import { AppError, ConflictError } from '../../shared/errors.js';
 import * as TasksController from './tasks.controller.js';
 import { TasksService } from './tasks.service.js';
 import { canViewTask, isTaskAssigneeInDivision } from './taskAccess.js';
-import { createTaskValidation, updateTaskValidation } from './tasks.validation.js';
+import { createTaskValidation, updateTaskValidation, submitEvidenceValidation } from './tasks.validation.js';
 
 async function getValidationErrors(validations, body) {
     const req = { body };
@@ -156,4 +156,38 @@ test('scheduled_at accepts future dates and rejects deadline earlier than schedu
     const errors = await getValidationErrors(createTaskValidation, invalidRange);
     assert.equal(errors.length, 1);
     assert.match(errors[0].msg, /Deadline tidak boleh lebih awal/i);
+});
+
+test('update blocks clearing assigned_to when task is active or done', async (t) => {
+    const originalGetById = TasksService.prototype.getById;
+    TasksService.prototype.getById = async () => ({
+        id: 'task-done',
+        status: 'done',
+        assigned_to: '00000000-0000-4000-8000-000000000002',
+        divisi_id: '00000000-0000-4000-8000-000000000001',
+    });
+    t.after(() => {
+        TasksService.prototype.getById = originalGetById;
+    });
+
+    let forwardedError = null;
+    await TasksController.update({
+        params: { id: 'task-done' },
+        body: { assigned_to: null },
+        user: { id: 'admin-id', base_role: 'admin' },
+    }, { status: () => ({ json: () => {} }) }, err => {
+        forwardedError = err;
+    });
+
+    assert.ok(forwardedError instanceof ConflictError);
+});
+
+test('submitEvidenceValidation requires a valid Drive URL and accepts metadata', async () => {
+    assert.equal((await getValidationErrors(submitEvidenceValidation, {})).length, 1);
+    assert.deepEqual(await getValidationErrors(submitEvidenceValidation, {
+        evidence_url: 'https://drive.google.com/file/d/1AbC_dEfG/view',
+        evidence_type: 'desain',
+        show_in_portfolio: true,
+        evidence_note: 'Revisi versi 2 sudah diperbaiki',
+    }), []);
 });

@@ -46,4 +46,11 @@ export const env = {
         appUrl: process.env.OPENROUTER_APP_URL || 'http://localhost:3000',
         appName: process.env.OPENROUTER_APP_NAME || 'ERP Pesantren Multimedia',
     },
+
+    googleDrive: {
+        clientId: process.env.GOOGLE_CLIENT_ID || '',
+        clientSecret: process.env.GOOGLE_CLIENT_SECRET || '',
+        redirectUri: process.env.GOOGLE_REDIRECT_URI || '',
+        tokenSecret: process.env.GOOGLE_TOKEN_SECRET || '',
+    },
 };

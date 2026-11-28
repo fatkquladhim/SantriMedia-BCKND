@@ -1,61 +1,77 @@
 import { supabaseAdmin } from '../../config/supabase.js';
 
+function scoreCandidate(text, q) {
+    if (!text) return 0;
+    const normalized = String(text).toLowerCase();
+    if (normalized === q) return 100;
+    if (normalized.startsWith(q)) return 80;
+    if (normalized.includes(` ${q}`)) return 60;
+    if (normalized.includes(q)) return 40;
+    return 0;
+}
+
+function rankItems(items, query, getFields) {
+    const q = query.trim().toLowerCase();
+    return [...items].sort((a, b) => {
+        const scoreA = Math.max(...getFields(a).map(f => scoreCandidate(f, q)));
+        const scoreB = Math.max(...getFields(b).map(f => scoreCandidate(f, q)));
+        return scoreB - scoreA;
+    });
+}
+
 export class SearchService {
-    async global(query, user) {
-        if (!query || query.length < 2) return { users: [], tasks: [], divisions: [], equipment: [] };
+    async global(rawQuery, user) {
+        const query = (rawQuery || '').trim();
+        if (query.length < 2) return { users: [], tasks: [], divisions: [], equipment: [] };
 
-        const results = {
-            users: [],
-            tasks: [],
-            divisions: [],
-            equipment: []
-        };
-
-        // 1. Search Users (Admin only)
-        if (user.base_role === 'admin') {
-            const { data: users } = await supabaseAdmin
+        const usersPromise = user.base_role === 'admin'
+            ? supabaseAdmin
                 .from('profiles')
                 .select('id, full_name, email, avatar_url')
                 .or(`full_name.ilike.%${query}%,email.ilike.%${query}%`)
-                .limit(5);
-            results.users = users || [];
-        }
+                .limit(6)
+            : Promise.resolve({ data: [] });
 
-        // 2. Search Tasks (Filtered by user access - same logic as Tasks list)
         let tasksQuery = supabaseAdmin
             .from('tasks')
             .select('id, judul, status, divisi_id')
-            .ilike('judul', `%${query}%`)
-            .limit(10);
-            
-        // Filter based on role
-        if (user.base_role !== 'admin') {
-            if (user.divisi_id) {
-                tasksQuery = tasksQuery.eq('divisi_id', user.divisi_id);
-            } else {
-                tasksQuery = tasksQuery.eq('assigned_to', user.id);
-            }
-        }
-        
-        const { data: tasks } = await tasksQuery;
-        results.tasks = tasks || [];
+            .or(`judul.ilike.%${query}%,deskripsi.ilike.%${query}%`)
+            .limit(8);
 
-        // 3. Search Divisions
-        const { data: divisions } = await supabaseAdmin
+        if (user.base_role !== 'admin') {
+            tasksQuery = user.divisi_id
+                ? tasksQuery.eq('divisi_id', user.divisi_id)
+                : tasksQuery.eq('assigned_to', user.id);
+        }
+
+        const divisionsPromise = supabaseAdmin
             .from('divisi')
             .select('id, nama')
             .ilike('nama', `%${query}%`)
             .limit(5);
-        results.divisions = divisions || [];
 
-        // 4. Search Equipment
-        const { data: equipment } = await supabaseAdmin
+        const equipmentPromise = supabaseAdmin
             .from('inventaris_alat')
-            .select('id, nama, kategori, serial_number, is_available')
-            .or(`nama.ilike.%${query}%,serial_number.ilike.%${query}%`)
-            .limit(5);
-        results.equipment = equipment || [];
+            .select('id, nama, kategori, serial_number, lokasi_penyimpanan, is_available')
+            .or(`nama.ilike.%${query}%,kategori.ilike.%${query}%,serial_number.ilike.%${query}%,lokasi_penyimpanan.ilike.%${query}%`)
+            .limit(8);
 
-        return results;
+        const [usersRes, tasksRes, divisionsRes, equipmentRes] = await Promise.all([
+            usersPromise,
+            tasksQuery,
+            divisionsPromise,
+            equipmentPromise,
+        ]);
+
+        return {
+            users: rankItems(usersRes.data || [], query, u => [u.full_name, u.email]).slice(0, 5),
+            tasks: rankItems(tasksRes.data || [], query, t => [t.judul]).slice(0, 6),
+            divisions: rankItems(divisionsRes.data || [], query, d => [d.nama]).slice(0, 5),
+            equipment: rankItems(
+                equipmentRes.data || [],
+                query,
+                e => [e.nama, e.kategori, e.lokasi_penyimpanan, e.serial_number]
+            ).slice(0, 6),
+        };
     }
 }

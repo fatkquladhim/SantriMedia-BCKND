@@ -6,6 +6,24 @@ import { aiLimiter } from '../../middleware/rateLimiter.js';
 
 const router = Router();
 
+// List chat-compatible models from user's AI endpoint (BYOK)
+router.post(
+    '/models',
+    authGuard,
+    aiLimiter,
+    permissionGuard('admin', 'ketua_divisi', 'sdm', 'staf_alat'),
+    AiController.listModels
+);
+
+// Test user-supplied AI endpoint connection (BYOK)
+router.post(
+    '/test',
+    authGuard,
+    aiLimiter,
+    permissionGuard('admin', 'ketua_divisi', 'sdm', 'staf_alat'),
+    AiController.testConnection
+);
+
 // AI Task Dispatcher — for Ketua Divisi / Ketua Platform
 router.post(
     '/task-dispatch',

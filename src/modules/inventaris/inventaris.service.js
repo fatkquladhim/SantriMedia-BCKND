@@ -467,9 +467,19 @@ export class InventarisService {
 
     async importAlat(fileBuffer, fileName) {
         const ALLOWED_KONDISI = new Set(['baik', 'rusak_ringan', 'rusak_berat', 'maintenance', 'hilang']);
-        // Kategori diambil dari kamus, bukan daftar hardcoded: alat baru hasil import
-        // wajib memakai kategori yang sudah dikelola staff.
-        const allowedKategori = new Set((await this.listKategori({ activeOnly: true })).map((k) => k.nama));
+        // Kategori diambil dari kamus (pencocokan case-insensitive) agar data import konsisten.
+        const allowedKategoriMap = new Map(
+            (await this.listKategori({ activeOnly: true })).map((k) => [k.nama.trim().toLowerCase(), k.nama])
+        );
+        const KONDISI_ALIASES = {
+            baik: 'baik',
+            rusak_ringan: 'rusak_ringan',
+            'rusak_bisa_digunakan': 'rusak_ringan',
+            rusak_berat: 'rusak_berat',
+            'rusak_tidak_bisa_digunakan': 'rusak_berat',
+            maintenance: 'maintenance',
+            perbaikan: 'maintenance',
+        };
         const rows = await readInventorySpreadsheet(fileBuffer, fileName);
 
         const imported = [];
@@ -478,25 +488,28 @@ export class InventarisService {
         for (let i = 0; i < rows.length; i++) {
             const row = rows[i];
             const rowNum = i + 2;
-            const nama = row.nama;
-            const kategori = row.kategori;
-            const serial_number = row.serial_number || row.serialnumber || null;
+            const nama = String(row.nama || row['nama alat'] || '').trim();
+            const rawKategori = String(row.kategori || '').trim();
+            const kategori = allowedKategoriMap.get(rawKategori.toLowerCase()) || '';
+            const serial_number = row.serial_number || row.serialnumber || row['serial number'] || row.sn || null;
             const is_enabled = row.is_enabled ?? row.isenabled ?? row.is_available ?? row.isavailable;
             const kondisi = row.kondisi || 'baik';
-            const lokasi = row.lokasi || row.lokasi_penyimpanan || null;
-            const jumlah = Math.max(1, Number.parseInt(String(row.jumlah ?? ''), 10) || 1);
+            const lokasi = row.lokasi || row.lokasi_penyimpanan || row['lokasi penyimpanan'] || null;
+            const rawJumlah = row.jumlah ?? row['jumlah total'];
+            const jumlah = Math.max(1, Number.parseInt(String(rawJumlah ?? ''), 10) || 1);
             const keterangan = row.keterangan || null;
 
             if (!nama) {
                 errors.push({ row: rowNum, error: 'Kolom nama wajib diisi' });
                 continue;
             }
-            if (!kategori || !allowedKategori.has(kategori)) {
-                errors.push({ row: rowNum, error: `Kategori tidak valid: ${kategori || '(kosong)'}. Pilihan: ${[...allowedKategori].join(', ') || '(kamus kategori masih kosong)'}` });
+            if (!kategori) {
+                errors.push({ row: rowNum, error: `Kategori tidak valid: ${rawKategori || '(kosong)'}. Pilihan: ${[...allowedKategoriMap.values()].join(', ') || '(kamus kategori masih kosong)'}` });
                 continue;
             }
-            const kondisiLower = String(kondisi).toLowerCase().replace(/\s+/g, '_');
-            if (!ALLOWED_KONDISI.has(kondisiLower)) {
+            const kondisiKey = String(kondisi).trim().toLowerCase().replace(/\s+/g, '_');
+            const kondisiNormalized = KONDISI_ALIASES[kondisiKey] || kondisiKey;
+            if (!ALLOWED_KONDISI.has(kondisiNormalized)) {
                 errors.push({ row: rowNum, error: `Kondisi tidak valid: ${kondisi}. Pilihan: ${[...ALLOWED_KONDISI].join(', ')}` });
                 continue;
             }
@@ -507,13 +520,13 @@ export class InventarisService {
                     .insert({
                         nama,
                         kategori,
-                        serial_number,
+                        serial_number: serial_number ? String(serial_number).trim() : null,
                         jumlah,
                         jumlah_tersedia: jumlah,
-                        keterangan,
+                        keterangan: keterangan ? String(keterangan).trim() : null,
                         is_enabled: is_enabled !== undefined ? !['false', '0', 'tidak'].includes(String(is_enabled).toLowerCase()) : true,
-                        kondisi: kondisiLower,
-                        lokasi_penyimpanan: lokasi,
+                        kondisi: kondisiNormalized,
+                        lokasi_penyimpanan: lokasi ? String(lokasi).trim() : null,
                     })
                     .select()
                     .single();

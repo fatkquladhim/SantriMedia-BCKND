@@ -12,7 +12,7 @@ export class GradingAssistantService {
     /**
      * Generate AI-powered grade recommendation for a member.
      */
-    async recommendGrade(userId, periode) {
+    async recommendGrade(userId, periode, aiConfig = {}) {
         const targetPeriode = periode || getCurrentPeriod();
 
         // 1. Fetch completed tasks in the period
@@ -77,7 +77,7 @@ Jawab dalam format JSON:
 
         const result = await chatCompletionJSON([
             { role: 'system', content: prompt }
-        ]);
+        ], { aiConfig });
 
         logger.info({ userId, periode: targetPeriode, grade: result }, 'AI Grading recommendation');
         return result;

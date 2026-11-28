@@ -110,7 +110,7 @@ export const updateStatus = async (req, res, next) => {
             throw new ConflictError('Transisi status tugas ini tidak diizinkan.');
         }
 
-        const data = await tasksService.updateStatus(req.params.id, status, req.user.id);
+        const data = await tasksService.updateStatus(req.params.id, status, req.user.id, req.body.revision_note);
         return ApiResponse.success(res, data, 'Status task berhasil diubah');
     } catch (err) { next(err); }
 };
@@ -129,6 +129,9 @@ export const update = async (req, res, next) => {
             throw new ForbiddenError('Anda tidak berwenang memindahkan tugas ke divisi ini.');
         }
         const assigneeId = assigned_to === undefined ? task.assigned_to : assigned_to || null;
+        if (['in_progress', 'review', 'done'].includes(task.status) && !assigneeId) {
+            throw new ConflictError('Tugas yang sedang dikerjakan atau selesai harus tetap memiliki pelaksana.');
+        }
         if (assigneeId) {
             const assignee = await tasksService.getAssignee(assigneeId);
             if (!isTaskAssigneeInDivision(assignee, targetDivisionId)) {
@@ -170,8 +173,55 @@ export const submitEvidence = async (req, res, next) => {
     try {
         const task = await tasksService.getById(req.params.id);
         if (!isUserTaskAssignee(req.user, task)) throw new NotFoundError('Task');
-        const { evidence_url, evidence_file_url } = req.body;
-        const data = await tasksService.submitEvidence(req.params.id, evidence_url, req.user.id, evidence_file_url);
+        const {
+            evidence_url,
+            evidence_file_id,
+            evidence_mime_type,
+            evidence_name,
+            evidence_note,
+            evidence_type,
+            show_in_portfolio,
+        } = req.body;
+        const data = await tasksService.submitEvidence(req.params.id, req.user.id, {
+            evidenceUrl: evidence_url,
+            evidenceFileId: evidence_file_id,
+            evidenceMimeType: evidence_mime_type,
+            evidenceName: evidence_name,
+            evidenceNote: evidence_note,
+            evidenceType: evidence_type,
+            showInPortfolio: show_in_portfolio,
+            currentTask: task,
+        });
         return ApiResponse.success(res, data, 'Evidence berhasil disubmit');
+    } catch (err) { next(err); }
+};
+
+export const listComments = async (req, res, next) => {
+    try {
+        const task = await tasksService.getById(req.params.id);
+        if (!canViewTask(req.user, task)) throw new NotFoundError('Task');
+        const data = await tasksService.listComments(req.params.id);
+        return ApiResponse.success(res, data);
+    } catch (err) { next(err); }
+};
+
+export const createComment = async (req, res, next) => {
+    try {
+        const task = await tasksService.getById(req.params.id);
+        const canParticipate = canViewTask(req.user, task) && (
+            req.user.base_role === 'admin'
+            || isUserTaskAssignee(req.user, task)
+            || task.created_by === req.user.id
+            || hasTaskDivisionPermission(req.user, task.divisi_id)
+        );
+        if (!canParticipate) throw new NotFoundError('Task');
+
+        const data = await tasksService.createComment({
+            task,
+            author: req.user,
+            body: req.body.body,
+            commentType: req.body.comment_type || 'comment',
+        });
+        return ApiResponse.created(res, data, 'Komentar ditambahkan');
     } catch (err) { next(err); }
 };
