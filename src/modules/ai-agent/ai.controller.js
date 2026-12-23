@@ -3,6 +3,7 @@ import { GradingAssistantService } from './gradingAssistant.service.js';
 import { InventoryAnomalyService } from './inventoryAnomaly.service.js';
 import { extractAiConfig, chatCompletion, listAiModels } from '../../config/openrouter.js';
 import { ApiResponse } from '../../shared/apiResponse.js';
+import { AppError } from '../../shared/errors.js';
 
 const taskDispatcher = new TaskDispatcherService();
 const gradingAssistant = new GradingAssistantService();
@@ -36,7 +37,11 @@ export const recommendAssignment = async (req, res, next) => {
     try {
         const aiConfig = extractAiConfig(req);
         const { divisi_id, task_description } = req.body;
-        const result = await taskDispatcher.recommendAssignment(divisi_id, task_description, aiConfig);
+        const scopedDivisiId = req.user.base_role === 'admin' ? divisi_id : req.user.divisi_id;
+        if (!scopedDivisiId) {
+            throw new AppError('Divisi target wajib ditentukan.', 400);
+        }
+        const result = await taskDispatcher.recommendAssignment(scopedDivisiId, task_description, aiConfig);
         return ApiResponse.success(res, result, 'AI recommendation generated');
     } catch (err) { next(err); }
 };

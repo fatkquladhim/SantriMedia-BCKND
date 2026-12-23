@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
 import { invalidateUserCache } from '../../middleware/authGuard.js';
+import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
 
 export class UsersService {
     async list({ limit, offset, search, role, divisiId }) {
@@ -9,7 +10,10 @@ export class UsersService {
             .select('*, divisi:divisi_id(id, nama), dynamic_permissions:user_permissions!user_permissions_user_id_fkey(permission)', { count: 'exact' });
 
         if (search) {
-            query = query.or(`full_name.ilike.%${search}%,email.ilike.%${search}%,nomor_induk.ilike.%${search}%`);
+            const safeSearch = sanitizePostgrestFilter(search);
+            if (safeSearch) {
+                query = query.or(`full_name.ilike.%${safeSearch}%,email.ilike.%${safeSearch}%,nomor_induk.ilike.%${safeSearch}%`);
+            }
         }
         if (role) {
             query = query.eq('base_role', role);
@@ -90,10 +94,8 @@ export class UsersService {
     }
 
     async remove(id) {
-        // Lepaskan referensi nullable. Hanya kolom yang benar-benar
-        // ada di skema v2 (kolom hantu seperti notifications.published_by
-        // sudah tidak ada sejak migrasi 001).
-        const nullifyOps = [
+        // shortcut: multi-table cleanup runs via REST calls instead of one SQL transaction; upgrade to a Postgres RPC when adding a migration.
+        const nullifyResults = await Promise.all([
             supabaseAdmin.from('user_permissions').update({ granted_by: null }).eq('granted_by', id),
             supabaseAdmin.from('tasks').update({ assigned_to: null }).eq('assigned_to', id),
             supabaseAdmin.from('izin_malam').update({ approved_by: null }).eq('approved_by', id),
@@ -101,18 +103,19 @@ export class UsersService {
             supabaseAdmin.from('sewa_alat').update({ updated_by: null }).eq('updated_by', id),
             supabaseAdmin.from('staff_alat_profil').update({ updated_by: null }).eq('updated_by', id),
             supabaseAdmin.from('profiles').update({ approved_by: null }).eq('approved_by', id),
-        ];
-        await Promise.all(nullifyOps.map(o => o));
+        ]);
+        const nullifyError = nullifyResults.find(r => r.error)?.error;
+        if (nullifyError) throw nullifyError;
 
-        // Hapus record yang dimiliki user.
-        const deleteOps = [
+        const deleteResults = await Promise.all([
             supabaseAdmin.from('tasks').delete().eq('created_by', id),
             supabaseAdmin.from('izin_malam').delete().eq('user_id', id),
             supabaseAdmin.from('peminjaman_alat').delete().eq('user_id', id),
             supabaseAdmin.from('notifications').delete().eq('user_id', id),
             supabaseAdmin.from('grade_history').delete().eq('user_id', id),
-        ];
-        await Promise.all(deleteOps.map(o => o));
+        ]);
+        const deleteError = deleteResults.find(r => r.error)?.error;
+        if (deleteError) throw deleteError;
 
         const { error: profError } = await supabaseAdmin
             .from('profiles')

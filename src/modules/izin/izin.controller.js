@@ -48,7 +48,15 @@ export const list = async (req, res, next) => {
 
 export const create = async (req, res, next) => {
     try {
-        const data = await izinService.create({ ...req.body, user_id: req.user.id });
+        const { alasan, tujuan, jam_keluar, estimasi_kembali } = req.body;
+        const data = await izinService.create({
+            alasan,
+            tujuan,
+            jam_keluar,
+            estimasi_kembali,
+            user_id: req.user.id,
+            status: 'pending',
+        });
         return ApiResponse.created(res, data, 'Izin malam berhasil diajukan');
     } catch (err) { next(err); }
 };

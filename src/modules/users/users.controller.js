@@ -36,6 +36,15 @@ export const create = async (req, res, next) => {
 export const getById = async (req, res, next) => {
     try {
         const data = await usersService.getById(req.params.id);
+        const isSdm = req.user.dynamic_permissions?.some(p => p === 'sdm');
+        if (req.user.base_role !== 'admin' && !isSdm) {
+            if (!req.user.divisi_id || data.divisi_id !== req.user.divisi_id) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Akses ditolak. Ketua divisi hanya dapat melihat anggota divisinya sendiri.',
+                });
+            }
+        }
         return ApiResponse.success(res, data);
     } catch (err) { next(err); }
 };
@@ -82,14 +91,14 @@ export const updateMe = async (req, res, next) => {
     try {
         const { full_name, bio, avatar_url, divisi_id, alamat, no_hp } = req.body;
 
-        // Profil dianggap lengkap bila keempat field wajib terisi.
+        // Admin selalu dianggap lengkap; anggota dianggap lengkap bila keempat field wajib terisi.
         const merged = {
             full_name: full_name ?? req.user.full_name,
             divisi_id: divisi_id ?? req.user.divisi_id,
             no_hp: no_hp ?? req.user.no_hp,
             alamat: alamat ?? req.user.alamat,
         };
-        const isProfileComplete = Object.values(merged).every(Boolean);
+        const isProfileComplete = req.user.base_role === 'admin' || Object.values(merged).every(Boolean);
 
         const data = await usersService.update(req.user.id, {
             full_name: full_name === undefined ? undefined : (full_name || null),

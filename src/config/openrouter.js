@@ -1,3 +1,4 @@
+import dns from 'node:dns/promises';
 import net from 'node:net';
 import { env } from './environment.js';
 import { AppError } from '../shared/errors.js';
@@ -66,6 +67,35 @@ export function validateAiBaseUrl(rawUrl, nodeEnv = env.nodeEnv) {
     return `${parsed.origin}${pathname}`;
 }
 
+/**
+ * Verifikasi hasil resolusi DNS tidak mengarah ke IP lokal/privat (mencegah DNS rebinding SSRF).
+ */
+export async function assertPublicAiHost(rawUrl, nodeEnv = env.nodeEnv, lookupFn = dns.lookup) {
+    const normalized = validateAiBaseUrl(rawUrl, nodeEnv);
+    const parsed = new URL(normalized);
+    const hostname = parsed.hostname.toLowerCase();
+    const isLocalHost = hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
+    if (nodeEnv !== 'production' && isLocalHost) return normalized;
+    if (net.isIP(hostname.replace(/^\[|\]$/g, ''))) return normalized;
+
+    let records;
+    try {
+        records = await lookupFn(hostname, { all: true });
+    } catch {
+        throw new AppError('Hostname endpoint AI tidak dapat diresolusi.', 400);
+    }
+
+    if (!Array.isArray(records) || records.length === 0) {
+        throw new AppError('Hostname endpoint AI tidak memiliki alamat IP valid.', 400);
+    }
+    for (const rec of records) {
+        if (isPrivateOrLocalIp(rec.address)) {
+            throw new AppError('URL endpoint AI tidak boleh mengarah ke alamat lokal atau jaringan internal.', 400);
+        }
+    }
+    return normalized;
+}
+
 export function isSupportedChatModel(entry) {
     const id = typeof entry === 'string' ? entry : String(entry?.id || '');
     if (!id || NON_CHAT_MODEL_PATTERN.test(id)) return false;
@@ -94,7 +124,7 @@ export function extractAiConfig(req) {
 }
 
 export async function listAiModels(aiConfig = {}) {
-    const baseUrl = validateAiBaseUrl(aiConfig.baseUrl || DEFAULT_BASE_URL);
+    const baseUrl = await assertPublicAiHost(aiConfig.baseUrl || DEFAULT_BASE_URL);
     const apiKey = String(aiConfig.apiKey || '').trim();
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
@@ -135,7 +165,7 @@ export async function chatCompletion(messages, options = {}) {
         throw new AppError('API Key AI belum dikonfigurasi. Masukkan Base URL, API Key, dan Model pada halaman Asisten AI.', 400);
     }
 
-    const baseUrl = validateAiBaseUrl(aiConfig.baseUrl || DEFAULT_BASE_URL);
+    const baseUrl = await assertPublicAiHost(aiConfig.baseUrl || DEFAULT_BASE_URL);
     const model = String(aiConfig.model || options.model || env.openRouter.model).trim();
 
     try {

@@ -133,3 +133,13 @@ export function sanitizeMemberData(members) {
         active_tasks: Math.max(0, Math.min(1000, Number(m.active_tasks) || 0)),
     }));
 }
+
+/**
+ * Strip PostgREST .or() delimiter characters and escape SQL LIKE wildcards.
+ */
+export function sanitizePostgrestFilter(input) {
+    return String(input ?? '')
+        .trim()
+        .replace(/[,()*\\]/g, '')
+        .replace(/[%_]/g, '\\$&');
+}

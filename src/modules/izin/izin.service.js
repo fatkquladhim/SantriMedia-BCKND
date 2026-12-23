@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
+import { ConflictError, ForbiddenError, NotFoundError } from '../../shared/errors.js';
 import { NotificationService } from '../notifications/notifications.service.js';
 
 const notificationService = new NotificationService();
@@ -36,7 +37,15 @@ export class IzinService {
     }
 
     async create(izinData) {
-        const { data, error } = await supabaseAdmin.from('izin_malam').insert(izinData).select().single();
+        const payload = {
+            alasan: izinData.alasan,
+            tujuan: izinData.tujuan,
+            jam_keluar: izinData.jam_keluar,
+            estimasi_kembali: izinData.estimasi_kembali,
+            user_id: izinData.user_id,
+            status: 'pending',
+        };
+        const { data, error } = await supabaseAdmin.from('izin_malam').insert(payload).select().single();
         if (error) throw error;
         logger.info({ izinId: data.id }, 'Izin malam created');
         return data;
@@ -47,29 +56,37 @@ export class IzinService {
         const role = user.base_role;
         const perms = user.dynamic_permissions || [];
 
-        // Check current status before action
-        const { data: current } = await supabaseAdmin.from('izin_malam').select('status, user_id').eq('id', id).single();
-        if (!current) throw new Error('Izin tidak ditemukan');
-
-        if (current.status !== 'pending') {
-            throw new Error('Hanya izin berstatus "Menunggu" yang dapat disetujui.');
+        if (role !== 'admin' && !perms.includes('staf_kantor')) {
+            throw new ForbiddenError('Hanya Staf Kantor atau Admin yang dapat memberikan persetujuan izin.');
         }
 
-        // Authorization Change: Staff or Admin can give FINAL approval directly
-        if (role !== 'admin' && !perms.includes('staf_kantor')) {
-            throw new Error('Hanya Staf Kantor atau Admin yang dapat memberikan persetujuan izin.');
+        const { data: current } = await supabaseAdmin.from('izin_malam').select('status, user_id').eq('id', id).maybeSingle();
+        if (!current) throw new NotFoundError('Izin malam');
+
+        if (current.user_id === userId) {
+            throw new ForbiddenError('Tidak dapat menyetujui pengajuan izin malam milik sendiri.');
+        }
+
+        if (current.status !== 'pending') {
+            throw new ConflictError('Hanya izin berstatus "Menunggu" yang dapat disetujui.');
         }
 
         const { data, error } = await supabaseAdmin.from('izin_malam')
-            .update({ 
-                status: 'approved', 
-                approved_by: userId, 
-                catatan_approval: catatan, 
-                updated_at: new Date().toISOString() 
+            .update({
+                status: 'approved',
+                approved_by: userId,
+                catatan_approval: catatan,
+                updated_at: new Date().toISOString(),
             })
-            .eq('id', id).select('*, user:user_id(id, full_name)').single();
+            .eq('id', id)
+            .eq('status', 'pending')
+            .select('*, user:user_id(id, full_name)')
+            .maybeSingle();
 
         if (error) throw error;
+        if (!data) {
+            throw new ConflictError('Izin malam sudah diproses oleh staf lain.');
+        }
 
         // Notif Final ke Santri
         try {
@@ -90,16 +107,40 @@ export class IzinService {
 
     async reject(id, user, catatan) {
         const userId = user.id;
+        const role = user.base_role;
+        const perms = user.dynamic_permissions || [];
+
+        if (role !== 'admin' && !perms.includes('staf_kantor')) {
+            throw new ForbiddenError('Hanya Staf Kantor atau Admin yang dapat menolak izin.');
+        }
+
+        const { data: current } = await supabaseAdmin.from('izin_malam').select('status, user_id').eq('id', id).maybeSingle();
+        if (!current) throw new NotFoundError('Izin malam');
+
+        if (current.user_id === userId) {
+            throw new ForbiddenError('Tidak dapat menolak pengajuan izin malam milik sendiri.');
+        }
+
+        if (current.status !== 'pending') {
+            throw new ConflictError('Hanya izin berstatus "Menunggu" yang dapat ditolak.');
+        }
+
         const { data, error } = await supabaseAdmin.from('izin_malam')
-            .update({ 
-                status: 'rejected', 
-                approved_by: userId, 
-                catatan_approval: catatan, 
-                updated_at: new Date().toISOString() 
+            .update({
+                status: 'rejected',
+                approved_by: userId,
+                catatan_approval: catatan,
+                updated_at: new Date().toISOString(),
             })
-            .eq('id', id).select('*, user:user_id(id, full_name)').single();
+            .eq('id', id)
+            .eq('status', 'pending')
+            .select('*, user:user_id(id, full_name)')
+            .maybeSingle();
 
         if (error) throw error;
+        if (!data) {
+            throw new ConflictError('Izin malam sudah diproses oleh staf lain.');
+        }
 
         // Notifikasi ke Santri (Alasan penolakan)
         try {

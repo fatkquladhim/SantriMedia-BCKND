@@ -1,6 +1,16 @@
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import { env } from '../config/environment.js';
+import { supabaseAdmin } from '../config/supabase.js';
 import { logger } from './logger.js';
+
+// Definitive token rejection errors — never trigger an HTTP fallback to Supabase Auth.
+const NON_FALLBACK_JWT_CODES = new Set([
+    'ERR_JWT_EXPIRED',
+    'ERR_JWS_INVALID',
+    'ERR_JWT_INVALID',
+    'ERR_JWT_CLAIM_VALIDATION_FAILED',
+    'ERR_JWS_SIGNATURE_VERIFICATION_FAILED',
+]);
 
 // JWKS — fetched once, cached for 5 minutes
 let jwksCache = { jwks: null, fetchedAt: 0 };
@@ -17,10 +27,13 @@ async function getJWKS() {
     return jwksCache.jwks;
 }
 
+export function shouldFallbackToAuthApi(err) {
+    return !NON_FALLBACK_JWT_CODES.has(err?.code);
+}
+
 /**
  * Verify JWT locally using Supabase JWKS endpoint + jose library.
- * No network call to Supabase Auth API — only to public JWKS endpoint (cached 5 min).
- * Falls back to HTTP verify if local verification fails.
+ * Falls back to Supabase Auth HTTP API only on JWKS/network/unknown-key errors.
  */
 export async function verifyJWT(token) {
     try {
@@ -31,11 +44,11 @@ export async function verifyJWT(token) {
         });
         return payload;
     } catch (localErr) {
-        logger.warn({ err: localErr.message }, 'Local JWT verification failed, attempting HTTP fallback');
-        // Fallback: use Supabase Auth API for verification
-        const { createClient } = await import('@supabase/supabase-js');
-        const sbAdmin = createClient(env.supabase.url, env.supabase.serviceRoleKey);
-        const { data: { user }, error } = await sbAdmin.auth.getUser(token);
+        if (!shouldFallbackToAuthApi(localErr)) {
+            throw localErr;
+        }
+        logger.warn({ err: localErr.message, code: localErr.code }, 'Local JWT verification failed, attempting HTTP fallback');
+        const { data: { user }, error } = await supabaseAdmin.auth.getUser(token);
         if (error || !user) {
             throw new Error(error?.message || 'User not found', { cause: localErr });
         }
@@ -45,19 +58,4 @@ export async function verifyJWT(token) {
             ...user,
         };
     }
-}
-
-/**
- * Extract user info from verified JWT payload
- */
-export function extractUserFromPayload(payload) {
-    const appMeta = payload.app_metadata || {};
-    const userMeta = payload.user_metadata || {};
-    return {
-        id: payload.sub,
-        email: payload.email,
-        base_role: appMeta.base_role || userMeta.base_role || 'user',
-        dynamic_permissions: appMeta.dynamic_permissions || userMeta.dynamic_permissions || [],
-        is_profile_complete: appMeta.is_profile_complete ?? userMeta.is_profile_complete ?? false,
-    };
 }

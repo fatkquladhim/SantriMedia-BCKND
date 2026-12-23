@@ -5,15 +5,21 @@
 import { chatCompletionJSON } from '../../config/openrouter.js';
 import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
+import { AppError } from '../../shared/errors.js';
 import { getCurrentPeriod } from '../../shared/dateUtils.js';
 import { sanitizeForPrompt, buildSafePrompt } from '../../shared/sanitize.js';
+
+const PERIODE_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 export class GradingAssistantService {
     /**
      * Generate AI-powered grade recommendation for a member.
      */
     async recommendGrade(userId, periode, aiConfig = {}) {
-        const targetPeriode = periode || getCurrentPeriod();
+        const targetPeriode = String(periode || getCurrentPeriod()).trim();
+        if (!PERIODE_REGEX.test(targetPeriode)) {
+            throw new AppError('Format periode tidak valid. Gunakan YYYY-MM (contoh: 2026-12).', 400);
+        }
 
         // 1. Fetch completed tasks in the period
         const { data: tasks } = await supabaseAdmin

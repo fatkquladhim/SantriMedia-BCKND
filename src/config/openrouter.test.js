@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { validateAiBaseUrl, extractAiConfig, chatCompletion, isSupportedChatModel } from './openrouter.js';
+import { validateAiBaseUrl, assertPublicAiHost, extractAiConfig, chatCompletion, isSupportedChatModel } from './openrouter.js';
 import { AppError } from '../shared/errors.js';
 
 test('validateAiBaseUrl rejects non-https, internal IPs, credentials, and strips chat/completions suffix', () => {
@@ -46,6 +46,25 @@ test('extractAiConfig reads BYOK headers and chatCompletion requires user API ke
 
     await assert.rejects(
         chatCompletion([{ role: 'user', content: 'hi' }], { aiConfig: { baseUrl: 'https://openrouter.ai/api/v1', apiKey: '' } }),
+        error => error instanceof AppError && error.statusCode === 400
+    );
+});
+
+test('assertPublicAiHost blocks hostnames that resolve to private or loopback IPs', async () => {
+    const publicLookup = async () => [{ address: '104.18.2.115', family: 4 }];
+    const privateLookup = async () => [{ address: '169.254.169.254', family: 4 }];
+    const loopbackLookup = async () => [{ address: '127.0.0.1', family: 4 }];
+
+    assert.equal(
+        await assertPublicAiHost('https://api.example.com/v1', 'production', publicLookup),
+        'https://api.example.com/v1'
+    );
+    await assert.rejects(
+        assertPublicAiHost('https://rebind.example.com/v1', 'production', privateLookup),
+        error => error instanceof AppError && error.statusCode === 400
+    );
+    await assert.rejects(
+        assertPublicAiHost('https://local.example.com/v1', 'production', loopbackLookup),
         error => error instanceof AppError && error.statusCode === 400
     );
 });

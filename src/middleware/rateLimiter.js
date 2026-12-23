@@ -1,9 +1,9 @@
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 
-// General API rate limiter
+// shortcut: MemoryStore is per-instance on serverless; upgrade to Redis/Upstash store when multi-instance abuse appears.
 export const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: 200,
+    max: 1500, // NAT-friendly for shared pesantren Wi-Fi
     standardHeaders: true,
     legacyHeaders: false,
     message: {
@@ -24,10 +24,11 @@ export const authLimiter = rateLimit({
     },
 });
 
-// AI endpoint limiter (more expensive calls)
+// AI endpoint limiter (runs after authGuard, so key per user to avoid NAT collisions)
 export const aiLimiter = rateLimit({
     windowMs: 60 * 1000, // 1 minute
     max: 10,
+    keyGenerator: (req) => req.user?.id || ipKeyGenerator(req.ip || ''),
     standardHeaders: true,
     legacyHeaders: false,
     message: {

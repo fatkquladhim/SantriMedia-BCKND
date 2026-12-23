@@ -1,9 +1,20 @@
 import crypto from 'node:crypto';
 import { env } from '../../config/environment.js';
 import { AppError } from '../../shared/errors.js';
+import { logger } from '../../shared/logger.js';
+
+let warnedFallbackSecret = false;
 
 function getKeyMaterial() {
-    const rawSecret = env.googleDrive?.tokenSecret || env.supabase?.serviceRoleKey || 'dev-fallback-drive-secret';
+    let rawSecret = env.googleDrive?.tokenSecret;
+    if (!rawSecret) {
+        if (env.nodeEnv === 'production' && !warnedFallbackSecret) {
+            warnedFallbackSecret = true;
+            logger.warn('GOOGLE_TOKEN_SECRET belum diset di produksi; fallback ke SUPABASE_SERVICE_ROLE_KEY berisiko merusak dekripsi saat rotasi kunci.');
+        }
+        // shortcut: fallback avoids breaking existing encrypted Drive tokens until GOOGLE_TOKEN_SECRET is provisioned.
+        rawSecret = env.supabase?.serviceRoleKey || 'dev-fallback-drive-secret';
+    }
     return crypto.createHash('sha256').update(rawSecret).digest();
 }
 

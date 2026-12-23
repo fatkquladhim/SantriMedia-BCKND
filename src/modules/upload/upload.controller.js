@@ -1,5 +1,8 @@
+import crypto from 'node:crypto';
 import { supabaseAdmin } from '../../config/supabase.js';
 import { ApiResponse } from '../../shared/apiResponse.js';
+
+const verifiedBuckets = new Set();
 
 const IMAGE_MIME_BY_EXTENSION = {
     png: ['image/png'],
@@ -64,17 +67,22 @@ export function hasAllowedFileType(file, mimeTypesByExtension) {
     return hasValidMagicBytes(extension, file.buffer);
 }
 
-function ensureBucket(bucketName, isPublic = true) {
-    return supabaseAdmin.storage.listBuckets().then(({ data: buckets, error }) => {
-        if (error) throw error;
-        const exists = buckets?.find(b => b.name === bucketName);
-        if (!exists) {
-            return supabaseAdmin.storage.createBucket(bucketName, { public: isPublic }).then(({ error: createError }) => {
-                if (createError) throw createError;
-            });
-        }
-        return Promise.resolve(null);
-    });
+async function ensureBucket(bucketName, isPublic = true) {
+    const cacheKey = `${bucketName}:${isPublic}`;
+    if (verifiedBuckets.has(cacheKey)) return null;
+
+    const { data: buckets, error } = await supabaseAdmin.storage.listBuckets();
+    if (error) throw error;
+    const exists = buckets?.find(b => b.name === bucketName);
+    if (!exists) {
+        const { error: createError } = await supabaseAdmin.storage.createBucket(bucketName, { public: isPublic });
+        if (createError) throw createError;
+    } else if (exists.public !== isPublic) {
+        const { error: updateError } = await supabaseAdmin.storage.updateBucket(bucketName, { public: isPublic });
+        if (updateError) throw updateError;
+    }
+    verifiedBuckets.add(cacheKey);
+    return null;
 }
 
 export const uploadAvatar = async (req, res, next) => {
@@ -159,9 +167,10 @@ export const uploadEvidence = async (req, res, next) => {
             return res.status(400).json({ success: false, message: `Tipe file tidak didukung atau isi file tidak valid. Gunakan PDF, IMG, DOC, ZIP, atau Excel asli. (mime=${file.mimetype}, ext=.${ext})` });
         }
 
-        const fileName = `evidence-${req.user.id}-${Date.now()}.${ext}`;
+        const token = crypto.randomBytes(8).toString('hex');
+        const fileName = `evidence-${req.user.id}-${Date.now()}-${token}.${ext}`;
 
-        await ensureBucket('evidence', false);
+        await ensureBucket('evidence', true);
 
         const { error } = await supabaseAdmin.storage
             .from('evidence')
@@ -172,13 +181,11 @@ export const uploadEvidence = async (req, res, next) => {
 
         if (error) throw error;
 
-        const { data: signedData } = await supabaseAdmin.storage
+        const { data: publicData } = supabaseAdmin.storage
             .from('evidence')
-            .createSignedUrl(fileName, 60 * 60 * 24 * 30);
+            .getPublicUrl(fileName);
 
-        const url = signedData?.signedUrl || supabaseAdmin.storage.from('evidence').getPublicUrl(fileName).data.publicUrl;
-
-        return ApiResponse.success(res, { url }, 'Bukti berhasil diunggah');
+        return ApiResponse.success(res, { url: publicData.publicUrl }, 'Bukti berhasil diunggah');
     } catch (err) {
         next(err);
     }

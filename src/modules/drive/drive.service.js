@@ -184,7 +184,7 @@ export class DriveService {
             throw new AppError('Gagal memperbarui sesi Google Drive; silakan hubungkan ulang di halaman Profil.', 401);
         }
 
-        await supabaseAdmin
+        const { error: updateErr } = await supabaseAdmin
             .from('user_drive_connections')
             .update({
                 access_token_enc: encryptSecret(refreshData.access_token),
@@ -194,6 +194,9 @@ export class DriveService {
                 updated_at: new Date().toISOString(),
             })
             .eq('user_id', userId);
+        if (updateErr) {
+            logger.warn({ userId, err: updateErr.message }, 'Failed to persist refreshed Google Drive token');
+        }
 
         return refreshData.access_token;
     }
@@ -202,7 +205,7 @@ export class DriveService {
         const accessToken = await this._getValidAccessToken(userId);
         const clauses = ['trashed = false', "mimeType != 'application/vnd.google-apps.folder'"];
 
-        const safeSearch = String(q || '').trim().replace(/'/g, "\\'");
+        const safeSearch = String(q || '').trim().replace(/\\/g, '\\\\').replace(/'/g, "\\'");
         if (safeSearch) clauses.push(`name contains '${safeSearch}'`);
 
         if (type === 'image') clauses.push("mimeType contains 'image/'");

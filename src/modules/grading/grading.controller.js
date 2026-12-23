@@ -27,8 +27,18 @@ export const getMyGrade = async (req, res, next) => {
     catch (err) { next(err); }
 };
 
+const ALLOWED_UPSERT_FIELDS = ['user_id', 'periode', 'skor_teknis', 'skor_final', 'grade', 'catatan'];
+
 export const upsert = async (req, res, next) => {
-    try { return ApiResponse.success(res, await gradingService.upsert(req.body), 'Grade berhasil disimpan'); }
+    try {
+        const payload = {};
+        for (const key of ALLOWED_UPSERT_FIELDS) {
+            if (Object.prototype.hasOwnProperty.call(req.body, key)) {
+                payload[key] = req.body[key];
+            }
+        }
+        return ApiResponse.success(res, await gradingService.upsert(payload), 'Grade berhasil disimpan');
+    }
     catch (err) { next(err); }
 };
 

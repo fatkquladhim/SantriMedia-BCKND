@@ -2,10 +2,9 @@ import { supabaseAdmin } from '../config/supabase.js';
 import { logger } from '../shared/logger.js';
 import { verifyJWT } from '../shared/jwtVerify.js';
 
-// Cache profil + permission di memori.
-// TTL pendek supaya perubahan role/status tidak terlalu lama生效.
+// shortcut: in-memory cache is per-instance on serverless; 15s TTL limits revocation lag until a shared cache is added.
 const userCache = new Map();
-const USER_CACHE_TTL_MS = 60 * 1000;
+const USER_CACHE_TTL_MS = 15 * 1000;
 
 function getCachedUser(userId) {
     const entry = userCache.get(userId);
@@ -84,7 +83,8 @@ export const authGuard = async (req, res, next) => {
             .eq('user_id', userId);
 
         if (permError) {
-            logger.warn({ userId, code: permError.code }, 'Gagal memuat permission');
+            logger.error({ userId, code: permError.code }, 'Gagal memuat permission');
+            return res.status(503).json({ success: false, message: 'Gagal memuat hak akses pengguna. Silakan coba lagi.' });
         }
 
         const perms = permissions || [];

@@ -1,4 +1,5 @@
 import { supabaseAdmin } from '../../config/supabase.js';
+import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
 
 function scoreCandidate(text, q) {
     if (!text) return 0;
@@ -22,20 +23,23 @@ function rankItems(items, query, getFields) {
 export class SearchService {
     async global(rawQuery, user) {
         const query = (rawQuery || '').trim();
-        if (query.length < 2) return { users: [], tasks: [], divisions: [], equipment: [] };
+        const safeQuery = sanitizePostgrestFilter(query);
+        if (query.length < 2 || safeQuery.length < 2) {
+            return { users: [], tasks: [], divisions: [], equipment: [] };
+        }
 
         const usersPromise = user.base_role === 'admin'
             ? supabaseAdmin
                 .from('profiles')
                 .select('id, full_name, email, avatar_url')
-                .or(`full_name.ilike.%${query}%,email.ilike.%${query}%`)
+                .or(`full_name.ilike.%${safeQuery}%,email.ilike.%${safeQuery}%`)
                 .limit(6)
             : Promise.resolve({ data: [] });
 
         let tasksQuery = supabaseAdmin
             .from('tasks')
             .select('id, judul, status, divisi_id')
-            .or(`judul.ilike.%${query}%,deskripsi.ilike.%${query}%`)
+            .or(`judul.ilike.%${safeQuery}%,deskripsi.ilike.%${safeQuery}%`)
             .limit(8);
 
         if (user.base_role !== 'admin') {
@@ -47,13 +51,13 @@ export class SearchService {
         const divisionsPromise = supabaseAdmin
             .from('divisi')
             .select('id, nama')
-            .ilike('nama', `%${query}%`)
+            .ilike('nama', `%${safeQuery}%`)
             .limit(5);
 
         const equipmentPromise = supabaseAdmin
             .from('inventaris_alat')
             .select('id, nama, kategori, serial_number, lokasi_penyimpanan, is_available')
-            .or(`nama.ilike.%${query}%,kategori.ilike.%${query}%,serial_number.ilike.%${query}%,lokasi_penyimpanan.ilike.%${query}%`)
+            .or(`nama.ilike.%${safeQuery}%,kategori.ilike.%${safeQuery}%,serial_number.ilike.%${safeQuery}%,lokasi_penyimpanan.ilike.%${safeQuery}%`)
             .limit(8);
 
         const [usersRes, tasksRes, divisionsRes, equipmentRes] = await Promise.all([
