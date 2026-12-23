@@ -1,7 +1,10 @@
 import { supabaseAdmin } from '../../config/supabase.js';
+import { env } from '../../config/environment.js';
 import { logger } from '../../shared/logger.js';
 import { invalidateUserCache } from '../../middleware/authGuard.js';
 import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
+import { ConflictError, NotFoundError } from '../../shared/errors.js';
+import { auditAdmin } from '../../shared/audit.js';
 
 export class UsersService {
     async list({ limit, offset, search, role, divisiId, status = 'active' }) {
@@ -10,7 +13,12 @@ export class UsersService {
             .select('*, divisi:divisi_id(id, nama), dynamic_permissions:user_permissions!user_permissions_user_id_fkey(permission)', { count: 'exact' });
 
         if (status && status !== 'all') {
-            query = query.eq('status', status);
+            const statuses = String(status).split(',').map(s => s.trim()).filter(Boolean);
+            if (statuses.length === 1) {
+                query = query.eq('status', statuses[0]);
+            } else if (statuses.length > 1) {
+                query = query.in('status', statuses);
+            }
         }
 
         if (search) {
@@ -161,5 +169,87 @@ export class UsersService {
         invalidateUserCache(id);
         logger.info({ userId: id }, 'Profile updated');
         return data;
+    }
+
+    async generatePasswordResetLink(userId, adminId) {
+        const { data: profile, error } = await supabaseAdmin
+            .from('profiles')
+            .select('id, email, full_name')
+            .eq('id', userId)
+            .maybeSingle();
+        if (error) throw error;
+        if (!profile?.email) throw new NotFoundError('Pengguna');
+
+        const redirectTo = `${env.authCallbackUrl}?next=/reset-password`;
+        const { data: linkData, error: linkErr } = await supabaseAdmin.auth.admin.generateLink({
+            type: 'recovery',
+            email: profile.email,
+            options: { redirectTo },
+        });
+        if (linkErr) throw linkErr;
+
+        await auditAdmin.action(
+            adminId,
+            'user.generate_password_reset_link',
+            { targetUserId: userId, email: profile.email },
+            'warning'
+        );
+
+        const hashedToken = linkData?.properties?.hashed_token;
+        const actionLink = hashedToken
+            ? `${env.authCallbackUrl}?token_hash=${encodeURIComponent(hashedToken)}&type=recovery&next=/reset-password`
+            : (linkData?.properties?.action_link || null);
+
+        return {
+            email: profile.email,
+            full_name: profile.full_name,
+            action_link: actionLink,
+        };
+    }
+
+    async updateStatus(userId, { status, reason = null }, adminId) {
+        if (userId === adminId && status !== 'active') {
+            throw new ConflictError('Anda tidak dapat menonaktifkan atau memblokir akun Anda sendiri.');
+        }
+
+        const { data: existing, error: fetchErr } = await supabaseAdmin
+            .from('profiles')
+            .select('id, email, full_name, status')
+            .eq('id', userId)
+            .maybeSingle();
+        if (fetchErr) throw fetchErr;
+        if (!existing) throw new NotFoundError('Pengguna');
+
+        const cleanReason = status === 'active' ? null : (typeof reason === 'string' && reason.trim() ? reason.trim() : null);
+
+        const { data: updated, error: updateErr } = await supabaseAdmin
+            .from('profiles')
+            .update({
+                status,
+                status_reason: cleanReason,
+                updated_at: new Date().toISOString(),
+            })
+            .eq('id', userId)
+            .select('*, divisi:divisi_id(id, nama)')
+            .single();
+        if (updateErr) throw updateErr;
+
+        // Blokir sesi login langsung di Supabase Auth saat status 'banned'; buka kembali saat 'active'/'inactive'.
+        const { error: authErr } = await supabaseAdmin.auth.admin.updateUserById(userId, {
+            ban_duration: status === 'banned' ? '876000h' : 'none',
+        });
+        if (authErr) {
+            logger.warn({ userId, status, msg: authErr.message }, 'Gagal sinkronkan ban_duration Auth');
+        }
+
+        invalidateUserCache(userId);
+        await auditAdmin.action(
+            adminId,
+            'user.update_status',
+            { targetUserId: userId, email: existing.email, oldStatus: existing.status, newStatus: status, reason: cleanReason },
+            status === 'banned' ? 'critical' : 'warning'
+        );
+
+        return updated;
     }
 }

@@ -6,6 +6,45 @@ import { canViewTask, hasTaskDivisionPermission, isTaskAssigneeInDivision, isUse
 
 const tasksService = new TasksService();
 
+function sanitizeRevisionPath(taskId, rawPath) {
+    if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
+    const trimmed = rawPath.trim();
+    const expectedPrefix = `revisions/${taskId}/`;
+    if (!trimmed.startsWith(expectedPrefix)) return null;
+    const filename = trimmed.slice(expectedPrefix.length);
+    return /^[a-zA-Z0-9._-]+$/.test(filename) ? trimmed : null;
+}
+
+export const listGallery = async (req, res, next) => {
+    try {
+        const { page, limit, offset } = parsePagination(req.query);
+        const { search, divisi_id, evidence_type, social_media_status } = req.query;
+        const { data, total } = await tasksService.listCompletedGallery({
+            offset,
+            limit,
+            search,
+            divisiId: divisi_id,
+            evidenceType: evidence_type,
+            socialMediaStatus: social_media_status,
+        });
+        return ApiResponse.paginated(res, data, { page, limit, total });
+    } catch (err) { next(err); }
+};
+
+export const updateSocialMedia = async (req, res, next) => {
+    try {
+        const data = await tasksService.updateSocialMedia(
+            req.params.id,
+            {
+                status: req.body.social_media_status,
+                url: req.body.social_media_url || null,
+            },
+            req.user.id
+        );
+        return ApiResponse.success(res, data, 'Status publikasi sosmed diperbarui');
+    } catch (err) { next(err); }
+};
+
 export const list = async (req, res, next) => {
     try {
         const { page, limit, offset } = parsePagination(req.query);
@@ -117,7 +156,20 @@ export const updateStatus = async (req, res, next) => {
             throw new ConflictError('Transisi status tugas ini tidak diizinkan.');
         }
 
-        const data = await tasksService.updateStatus(req.params.id, status, req.user.id, req.body.revision_note);
+        const revisionAttachment = req.body.revision_image_url
+            ? {
+                url: req.body.revision_image_url,
+                storagePath: sanitizeRevisionPath(req.params.id, req.body.revision_storage_path),
+            }
+            : null;
+
+        const data = await tasksService.updateStatus(
+            req.params.id,
+            status,
+            req.user.id,
+            req.body.revision_note,
+            revisionAttachment
+        );
         return ApiResponse.success(res, data, 'Status task berhasil diubah');
     } catch (err) { next(err); }
 };
@@ -231,6 +283,9 @@ export const createComment = async (req, res, next) => {
             author: req.user,
             body: req.body.body,
             commentType: req.body.comment_type || 'comment',
+            attachmentUrl: req.body.attachment_url || null,
+            attachmentStoragePath: sanitizeRevisionPath(task.id, req.body.attachment_storage_path),
+            attachmentName: req.body.attachment_name || null,
         });
         return ApiResponse.created(res, data, 'Komentar ditambahkan');
     } catch (err) { next(err); }

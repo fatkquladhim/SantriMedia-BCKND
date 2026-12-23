@@ -89,7 +89,7 @@ export class AuthService {
 
         const { data: profile } = await supabaseAdmin
             .from('profiles')
-            .select('id, base_role, status, rejection_reason')
+            .select('id, base_role, status, rejection_reason, status_reason')
             .eq('id', data.user.id)
             .single();
 
@@ -106,6 +106,7 @@ export class AuthService {
                 status: profile.status,
                 base_role: profile.base_role,
                 rejection_reason: profile.rejection_reason,
+                status_reason: profile.status_reason,
             },
         };
     }
@@ -119,7 +120,7 @@ export class AuthService {
             .from('profiles')
             .select(`
                 id, email, full_name, base_role, status, email_verified,
-                is_profile_complete, nomor_induk, rejection_reason,
+                is_profile_complete, nomor_induk, rejection_reason, status_reason,
                 total_poin, avatar_url, bio, alamat, no_hp,
                 divisi_id, divisi:divisi_id ( id, nama )
             `)

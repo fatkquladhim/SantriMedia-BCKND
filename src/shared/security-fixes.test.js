@@ -7,8 +7,11 @@ import { getById } from '../modules/users/users.controller.js';
 import { upsert as upsertGrade } from '../modules/grading/grading.controller.js';
 import { GradingAssistantService } from '../modules/ai-agent/gradingAssistant.service.js';
 import { remove as removeTask } from '../modules/tasks/tasks.controller.js';
+import { TasksService } from '../modules/tasks/tasks.service.js';
 import { UsersService } from '../modules/users/users.service.js';
-import { AppError, ConflictError } from './errors.js';
+import { accountActive } from '../middleware/accountActive.js';
+import { AppError, ConflictError, NotFoundError } from './errors.js';
+import { flushAudit } from './audit.js';
 
 test('sanitizePostgrestFilter strips .or() syntax delimiters and escapes LIKE wildcards', () => {
     assert.equal(sanitizePostgrestFilter('ahmad,id.not.is.null'), 'ahmadid.not.is.null');
@@ -153,5 +156,205 @@ test('UsersService.list defaults to filtering status=active so rejected accounts
         assert.deepEqual(eqCalls, [['status', 'active']]);
     } finally {
         supabaseAdmin.from = originalFrom;
+    }
+});
+
+test('UsersService.generatePasswordResetLink returns SSR token_hash recovery link and rejects missing users', async () => {
+    const originalFrom = supabaseAdmin.from;
+    const originalGenerateLink = supabaseAdmin.auth.admin.generateLink;
+    let profileResult = { data: { id: 'u1', email: 'santri@pesantren.id', full_name: 'Ahmad' }, error: null };
+
+    supabaseAdmin.from = (table) => {
+        if (table === 'audit_log') {
+            return { insert: async () => ({ error: null }) };
+        }
+        return {
+            select: () => ({
+                eq: () => ({
+                    maybeSingle: async () => profileResult,
+                }),
+            }),
+        };
+    };
+    supabaseAdmin.auth.admin.generateLink = async ({ type, email }) => {
+        assert.equal(type, 'recovery');
+        assert.equal(email, 'santri@pesantren.id');
+        return {
+            data: {
+                properties: {
+                    hashed_token: 'tok_abc123',
+                    action_link: 'https://supabase.example/verify?token=tok_abc123',
+                },
+            },
+            error: null,
+        };
+    };
+
+    try {
+        const svc = new UsersService();
+        const res = await svc.generatePasswordResetLink('u1', 'admin-1');
+        assert.equal(res.email, 'santri@pesantren.id');
+        assert.match(res.action_link, /\/auth\/callback\?token_hash=tok_abc123&type=recovery&next=\/reset-password$/);
+        await flushAudit();
+
+        profileResult = { data: null, error: null };
+        await assert.rejects(
+            svc.generatePasswordResetLink('missing', 'admin-1'),
+            err => err instanceof NotFoundError
+        );
+    } finally {
+        supabaseAdmin.from = originalFrom;
+        supabaseAdmin.auth.admin.generateLink = originalGenerateLink;
+    }
+});
+
+test('accountActive blocks inactive and banned accounts with distinct codes and reasons', () => {
+    const run = (user) => {
+        let statusCode = 200;
+        let body = null;
+        let nextCalled = false;
+        accountActive(
+            { user },
+            {
+                status(c) { statusCode = c; return this; },
+                json(b) { body = b; return this; },
+            },
+            () => { nextCalled = true; }
+        );
+        return { statusCode, body, nextCalled };
+    };
+
+    const banned = run({ id: 'u1', status: 'banned', status_reason: 'Pelanggaran berat' });
+    assert.equal(banned.statusCode, 403);
+    assert.equal(banned.body.code, 'ACCOUNT_BANNED');
+    assert.match(banned.body.message, /Pelanggaran berat/);
+    assert.equal(banned.nextCalled, false);
+
+    const inactive = run({ id: 'u2', status: 'inactive', status_reason: 'Alumni 2026' });
+    assert.equal(inactive.statusCode, 403);
+    assert.equal(inactive.body.code, 'ACCOUNT_INACTIVE');
+    assert.match(inactive.body.message, /Alumni 2026/);
+    assert.equal(inactive.nextCalled, false);
+});
+
+test('UsersService.updateStatus blocks self-ban and syncs Auth ban_duration', async () => {
+    const svc = new UsersService();
+    await assert.rejects(
+        svc.updateStatus('admin-1', { status: 'banned' }, 'admin-1'),
+        err => err instanceof ConflictError
+    );
+
+    const originalFrom = supabaseAdmin.from;
+    const originalUpdateAuth = supabaseAdmin.auth.admin.updateUserById;
+    const authCalls = [];
+
+    supabaseAdmin.from = (table) => {
+        if (table === 'audit_log') return { insert: async () => ({ error: null }) };
+        return {
+            select: () => ({
+                eq: () => ({
+                    maybeSingle: async () => ({ data: { id: 'u9', email: 'u9@pesantren.id', full_name: 'U9', status: 'active' }, error: null }),
+                }),
+            }),
+            update: (payload) => ({
+                eq: () => ({
+                    select: () => ({
+                        single: async () => ({ data: { id: 'u9', ...payload }, error: null }),
+                    }),
+                }),
+            }),
+        };
+    };
+    supabaseAdmin.auth.admin.updateUserById = async (uid, attrs) => {
+        authCalls.push([uid, attrs]);
+        return { data: {}, error: null };
+    };
+
+    try {
+        await svc.updateStatus('u9', { status: 'banned', reason: 'Spam' }, 'admin-1');
+        await svc.updateStatus('u9', { status: 'active' }, 'admin-1');
+        assert.deepEqual(authCalls, [
+            ['u9', { ban_duration: '876000h' }],
+            ['u9', { ban_duration: 'none' }],
+        ]);
+        await flushAudit();
+    } finally {
+        supabaseAdmin.from = originalFrom;
+        supabaseAdmin.auth.admin.updateUserById = originalUpdateAuth;
+    }
+});
+
+test('TasksService.updateSocialMedia rejects tasks that are not done yet', async () => {
+    const svc = new TasksService();
+    const originalFrom = supabaseAdmin.from;
+    supabaseAdmin.from = () => ({
+        select: () => ({
+            eq: () => ({
+                single: async () => ({ data: { id: 't2', status: 'review' }, error: null }),
+            }),
+        }),
+    });
+
+    try {
+        await assert.rejects(
+            svc.updateSocialMedia('t2', { status: 'sudah_tayang', url: 'https://instagram.com/p/1' }, 'sosmed-1'),
+            err => err instanceof ConflictError
+        );
+    } finally {
+        supabaseAdmin.from = originalFrom;
+    }
+});
+
+test('TasksService._purgeTaskRevisionImages removes storage files and marks comments archived', async () => {
+    const svc = new TasksService();
+    const originalFrom = supabaseAdmin.from;
+    const originalStorageFrom = supabaseAdmin.storage.from;
+    let removedPaths = [];
+    let updatedPayload = null;
+    let updatedIds = [];
+
+    supabaseAdmin.from = () => ({
+        select: () => ({
+            eq: () => ({
+                not: async () => ({
+                    data: [
+                        { id: 'c1', attachment_storage_path: 'revisions/t1/1.webp' },
+                        { id: 'c2', attachment_storage_path: 'revisions/t1/2.webp' },
+                    ],
+                    error: null,
+                }),
+            }),
+        }),
+        update: (payload) => {
+            updatedPayload = payload;
+            return {
+                in: async (_col, ids) => {
+                    updatedIds = ids;
+                    return { error: null };
+                },
+            };
+        },
+    });
+    supabaseAdmin.storage.from = (bucket) => {
+        assert.equal(bucket, 'task-revisions');
+        return {
+            remove: async (paths) => {
+                removedPaths = paths;
+                return { error: null };
+            },
+        };
+    };
+
+    try {
+        const count = await svc._purgeTaskRevisionImages('t1');
+        assert.equal(count, 2);
+        assert.deepEqual(removedPaths, ['revisions/t1/1.webp', 'revisions/t1/2.webp']);
+        assert.deepEqual(updatedIds, ['c1', 'c2']);
+        assert.equal(updatedPayload.attachment_archived, true);
+        assert.equal(updatedPayload.attachment_url, null);
+        assert.equal(updatedPayload.attachment_storage_path, null);
+    } finally {
+        supabaseAdmin.from = originalFrom;
+        supabaseAdmin.storage.from = originalStorageFrom;
     }
 });

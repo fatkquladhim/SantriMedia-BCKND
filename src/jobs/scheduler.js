@@ -5,6 +5,7 @@ import { StaffAlatService } from '../modules/staff-alat/staffAlat.service.js';
 import { InventarisService } from '../modules/inventaris/inventaris.service.js';
 import { IzinService } from '../modules/izin/izin.service.js';
 import { NotificationService } from '../modules/notifications/notifications.service.js';
+import { TasksService } from '../modules/tasks/tasks.service.js';
 
 /**
  * Satu kali pemindaian deadline. Idempoten: memanggilnya dua kali pada hari
@@ -15,7 +16,7 @@ import { NotificationService } from '../modules/notifications/notifications.serv
  * /api/v1/jobs/deadline-scan (Vercel, tempat in-process cron tidak hidup).
  */
 export async function runDeadlineScan() {
-    const hasil = { sewa: false, peminjaman: false, izinExpired: false, notifPruned: false };
+    const hasil = { sewa: false, peminjaman: false, izinExpired: false, notifPruned: false, revisionImagesPurged: false };
 
     try {
         const service = new StaffAlatService();
@@ -45,6 +46,13 @@ export async function runDeadlineScan() {
         hasil.notifPruned = true;
     } catch (err) {
         logger.error({ err }, 'Old notifications prune failed');
+    }
+
+    try {
+        await new TasksService().purgeExpiredRevisionImages(30);
+        hasil.revisionImagesPurged = true;
+    } catch (err) {
+        logger.error({ err }, 'Expired revision images purge failed');
     }
 
     return hasil;

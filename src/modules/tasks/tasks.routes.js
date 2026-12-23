@@ -9,14 +9,17 @@ import {
     updateStatusValidation,
     submitEvidenceValidation,
     createTaskCommentValidation,
+    updateSocialMediaValidation,
 } from './tasks.validation.js';
 
 const router = Router();
 
 router.get('/', authGuard, TasksController.list);
+router.get('/karya', authGuard, TasksController.listGallery);
 router.get('/:id', authGuard, TasksController.getById);
 router.post('/', authGuard, permissionGuard('ketua_divisi'), validate(createTaskValidation), TasksController.create);
 router.patch('/:id/status', authGuard, validate(updateStatusValidation), TasksController.updateStatus);
+router.patch('/:id/social-media', authGuard, permissionGuard('staf_sosmed'), validate(updateSocialMediaValidation), TasksController.updateSocialMedia);
 router.put('/:id', authGuard, permissionGuard('ketua_divisi'), validate(updateTaskValidation), TasksController.update);
 router.delete('/:id', authGuard, permissionGuard('ketua_divisi'), TasksController.remove);
 router.put('/:id/evidence', authGuard, validate(submitEvidenceValidation), TasksController.submitEvidence);

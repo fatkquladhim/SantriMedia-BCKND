@@ -9,10 +9,12 @@ export const DYNAMIC_PERMISSIONS = [
     'staf_kantor',
     'staf_alat',
     'sdm',
+    'staf_sosmed',
 ];
 
 /** Status lifecycle akun, dikelola oleh admin. */
-export const ACCOUNT_STATUSES = ['pending', 'active', 'rejected'];
+export const ACCOUNT_STATUSES = ['pending', 'active', 'rejected', 'inactive', 'banned'];
+export const SOCIAL_MEDIA_STATUSES = ['belum_tayang', 'terjadwal', 'sudah_tayang'];
 
 export const TASK_STATUSES = ['todo', 'in_progress', 'review', 'done', 'cancelled'];
 export const TASK_PRIORITIES = ['low', 'medium', 'high', 'urgent'];

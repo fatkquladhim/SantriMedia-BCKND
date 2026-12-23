@@ -13,6 +13,26 @@ export const accountActive = (req, res, next) => {
         return res.status(401).json({ success: false, message: 'Unauthorized' });
     }
 
+    if (req.user.status === 'banned') {
+        return res.status(403).json({
+            success: false,
+            code: 'ACCOUNT_BANNED',
+            message: req.user.status_reason
+                ? `Akun Anda dibekukan: ${req.user.status_reason}`
+                : 'Akun Anda dibekukan oleh admin.',
+        });
+    }
+
+    if (req.user.status === 'inactive') {
+        return res.status(403).json({
+            success: false,
+            code: 'ACCOUNT_INACTIVE',
+            message: req.user.status_reason
+                ? `Akun Anda berstatus non-aktif: ${req.user.status_reason}`
+                : 'Akun Anda berstatus non-aktif. Hubungi admin untuk mengaktifkan kembali.',
+        });
+    }
+
     if (req.user.status === 'rejected') {
         return res.status(403).json({
             success: false,

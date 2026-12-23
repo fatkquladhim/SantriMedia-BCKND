@@ -14,6 +14,7 @@ function scheduleFlush() {
         flushTimer = null;
         flushAuditBuffer();
     }, AUDIT_FLUSH_INTERVAL);
+    flushTimer.unref?.();
 }
 
 async function flushAuditBuffer() {

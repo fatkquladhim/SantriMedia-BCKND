@@ -40,6 +40,69 @@ export class TasksService {
         return { data, total: count };
     }
 
+    async listCompletedGallery({ offset, limit, divisiId, evidenceType, socialMediaStatus, search }) {
+        let query = supabaseAdmin
+            .from('tasks')
+            .select(
+                'id, judul, deskripsi, poin, awarded_points, point_note, evidence_url, evidence_file_id, evidence_mime_type, evidence_note, evidence_type, show_in_portfolio, completed_at, updated_at, social_media_status, social_media_url, social_media_published_at, assigned_to, assigned_name, assigned_user:assigned_to(id, full_name, avatar_url, nomor_induk), divisi:divisi_id(id, nama), publisher:social_media_published_by(id, full_name)',
+                { count: 'exact' }
+            )
+            .eq('status', 'done')
+            .not('evidence_url', 'is', null);
+
+        if (divisiId) query = query.eq('divisi_id', divisiId);
+        if (evidenceType) query = query.eq('evidence_type', evidenceType);
+        if (socialMediaStatus) query = query.eq('social_media_status', socialMediaStatus);
+        if (search) query = query.ilike('judul', `%${search}%`);
+
+        const { data, count, error } = await query
+            .order('completed_at', { ascending: false, nullsFirst: false })
+            .range(offset, offset + limit - 1);
+        if (error) throw error;
+        return { data: data || [], total: count || 0 };
+    }
+
+    async updateSocialMedia(id, { status, url }, userId) {
+        const task = await this.getById(id);
+        if (task.status !== 'done') {
+            throw new ConflictError('Hanya tugas yang sudah selesai (ACC) yang dapat diperbarui status publikasi sosmednya.');
+        }
+
+        const publishedAt = status === 'sudah_tayang'
+            ? (task.social_media_published_at || new Date().toISOString())
+            : null;
+
+        const { data, error } = await supabaseAdmin
+            .from('tasks')
+            .update({
+                social_media_status: status,
+                social_media_url: url || null,
+                social_media_published_at: publishedAt,
+                social_media_published_by: userId,
+                updated_at: new Date().toISOString(),
+            })
+            .eq('id', id)
+            .select('*, assigned_user:assigned_to(id, full_name, avatar_url, nomor_induk), divisi:divisi_id(id, nama)')
+            .single();
+        if (error) throw error;
+
+        if (status === 'sudah_tayang' && task.assigned_to && task.assigned_to !== userId) {
+            try {
+                await notificationService.create({
+                    userId: task.assigned_to,
+                    title: 'Karya Tayang di Sosmed',
+                    message: `Karya "${task.judul}" telah dipublikasikan oleh tim sosmed.`,
+                    type: 'success',
+                    link: '/dashboard/karya',
+                });
+            } catch (notifErr) {
+                logger.error({ notifErr, taskId: id }, 'Failed to send sosmed publish notification');
+            }
+        }
+
+        return data;
+    }
+
     async getById(id) {
         const { data, error } = await supabaseAdmin
             .from('tasks')
@@ -80,7 +143,7 @@ export class TasksService {
                     title: 'Tugas Baru Didelegasikan',
                     message: `Ketua memberikan tugas baru: "${data.judul}". Silakan cek Papan Tugas.`,
                     type: 'info',
-                    link: '/dashboard/tasks'
+                    link: `/dashboard/tasks?taskId=${data.id}`
                 });
             } catch (notifErr) {
                 logger.error({ notifErr }, 'Failed to send task delegation notification');
@@ -91,7 +154,7 @@ export class TasksService {
         return data;
     }
 
-    async updateStatus(id, status, userId, revisionNote = null) {
+    async updateStatus(id, status, userId, revisionNote = null, revisionAttachment = null) {
         const currentTask = await this.getById(id);
         if (status === 'done') {
             const { data: completed, error } = await supabaseAdmin.rpc('complete_task_and_credit_points', {
@@ -139,20 +202,22 @@ export class TasksService {
                 }
             }
 
+            await this._purgeTaskRevisionImages(id);
+
             await this._insertSystemComment({
                 taskId: id,
                 authorId: userId,
                 commentType: 'approval',
-                body: `Hasil final versi #${Math.max(1, Number(currentTask.evidence_version || 1))} telah disetujui (ACC) dan ditambahkan ke portofolio.`,
+                body: `Hasil final versi #${Math.max(1, Number(currentTask.evidence_version || 1))} telah disetujui (ACC) dan ditambahkan ke portofolio (+${data.poin} Poin).`,
             });
 
             try {
                 await notificationService.create({
                     userId: data.assigned_to,
                     title: 'Tugas Diverifikasi',
-                    message: `Kerja bagus! Tugas "${data.judul}" telah disetujui dan masuk ke Portofolio Anda (+${data.poin} XP).`,
+                    message: `Kerja bagus! Tugas "${data.judul}" telah disetujui dan masuk ke Portofolio Anda (+${data.poin} Poin).`,
                     type: 'success',
-                    link: '/dashboard/tasks'
+                    link: `/dashboard/tasks?taskId=${id}`
                 });
             } catch (err) {
                 logger.error({ err, taskId: id, userId: data.assigned_to }, 'Failed to send task completion notification');
@@ -182,21 +247,24 @@ export class TasksService {
         if (!data) throw new ConflictError('Status tugas berubah bersamaan. Muat ulang lalu coba kembali.');
 
         const trimmedNote = typeof revisionNote === 'string' ? revisionNote.trim() : '';
-        if (status === 'in_progress' && currentTask.status === 'review' && trimmedNote) {
+        if (status === 'in_progress' && currentTask.status === 'review' && (trimmedNote || revisionAttachment?.url)) {
             await this._insertSystemComment({
                 taskId: id,
                 authorId: userId,
                 commentType: 'revision',
-                body: trimmedNote,
+                body: trimmedNote || 'Mohon periksa lampiran screenshot revisi.',
+                attachmentUrl: revisionAttachment?.url || null,
+                attachmentStoragePath: revisionAttachment?.storagePath || null,
+                attachmentName: revisionAttachment?.url ? 'Screenshot revisi' : null,
             });
             if (currentTask.assigned_to && currentTask.assigned_to !== userId) {
                 try {
                     await notificationService.create({
                         userId: currentTask.assigned_to,
                         title: `Perlu Revisi: "${currentTask.judul}"`,
-                        message: trimmedNote,
+                        message: trimmedNote || 'Ada catatan dan screenshot revisi baru.',
                         type: 'warning',
-                        link: '/dashboard/tasks',
+                        link: `/dashboard/tasks?taskId=${id}`,
                     });
                 } catch (notifErr) {
                     logger.error({ notifErr, taskId: id }, 'Failed to send task revision notification');
@@ -288,7 +356,7 @@ export class TasksService {
                     title: nextVersion > 1 ? `Revisi #${nextVersion} Siap Direview` : 'Tugas Siap Direview',
                     message: `${data.assigned_user?.full_name || 'Anggota'} menyerahkan versi #${nextVersion} untuk "${data.judul}".`,
                     type: 'info',
-                    link: '/dashboard/tasks',
+                    link: `/dashboard/tasks?taskId=${id}`,
                 });
             } catch (notifErr) {
                 logger.error({ notifErr, taskId: id }, 'Failed to send task submission notification');
@@ -300,14 +368,22 @@ export class TasksService {
     async listComments(taskId) {
         const { data, error } = await supabaseAdmin
             .from('task_comments')
-            .select('*')
+            .select('*, author:author_id(avatar_url)')
             .eq('task_id', taskId)
             .order('created_at', { ascending: true });
         if (error) throw error;
         return data || [];
     }
 
-    async createComment({ task, author, body, commentType = 'comment' }) {
+    async createComment({
+        task,
+        author,
+        body,
+        commentType = 'comment',
+        attachmentUrl = null,
+        attachmentStoragePath = null,
+        attachmentName = null,
+    }) {
         const authorName = await this._resolveAuthorName(author.id, author.full_name);
         const { data, error } = await supabaseAdmin
             .from('task_comments')
@@ -317,8 +393,11 @@ export class TasksService {
                 author_name: authorName,
                 comment_type: commentType,
                 body: body.trim(),
+                attachment_url: attachmentUrl,
+                attachment_storage_path: attachmentStoragePath,
+                attachment_name: attachmentName,
             })
-            .select()
+            .select('*, author:author_id(avatar_url)')
             .single();
         if (error) throw error;
 
@@ -330,13 +409,79 @@ export class TasksService {
                     title: `Diskusi Tugas: "${task.judul}"`,
                     message: `${authorName}: ${body.trim().slice(0, 120)}`,
                     type: commentType === 'revision' ? 'warning' : 'info',
-                    link: '/dashboard/tasks',
+                    link: `/dashboard/tasks?taskId=${task.id}`,
                 });
             } catch (notifErr) {
                 logger.error({ notifErr, taskId: task.id }, 'Failed to send task comment notification');
             }
         }
         return data;
+    }
+
+    async _purgeTaskRevisionImages(taskId) {
+        try {
+            const { data: rows, error } = await supabaseAdmin
+                .from('task_comments')
+                .select('id, attachment_storage_path')
+                .eq('task_id', taskId)
+                .not('attachment_storage_path', 'is', null);
+            if (error || !rows || rows.length === 0) return 0;
+
+            const paths = rows.map(r => r.attachment_storage_path).filter(Boolean);
+            const ids = rows.map(r => r.id);
+
+            if (paths.length > 0) {
+                const { error: rmErr } = await supabaseAdmin.storage.from('task-revisions').remove(paths);
+                if (rmErr) logger.warn({ err: rmErr, taskId }, 'Failed to remove revision images from storage');
+            }
+
+            await supabaseAdmin
+                .from('task_comments')
+                .update({
+                    attachment_archived: true,
+                    attachment_url: null,
+                    attachment_storage_path: null,
+                })
+                .in('id', ids);
+
+            return paths.length;
+        } catch (err) {
+            logger.warn({ err, taskId }, 'Revision image auto-purge failed');
+            return 0;
+        }
+    }
+
+    async purgeExpiredRevisionImages(daysOld = 30) {
+        const cutoff = new Date(Date.now() - daysOld * 24 * 60 * 60 * 1000).toISOString();
+        const { data: rows, error } = await supabaseAdmin
+            .from('task_comments')
+            .select('id, attachment_storage_path')
+            .not('attachment_storage_path', 'is', null)
+            .lt('created_at', cutoff)
+            .limit(500);
+        if (error) throw error;
+        if (!rows || rows.length === 0) return { purged: 0 };
+
+        const paths = rows.map(r => r.attachment_storage_path).filter(Boolean);
+        const ids = rows.map(r => r.id);
+
+        if (paths.length > 0) {
+            const { error: rmErr } = await supabaseAdmin.storage.from('task-revisions').remove(paths);
+            if (rmErr) logger.warn({ err: rmErr, count: paths.length }, 'Failed to remove expired revision images');
+        }
+
+        const { error: updErr } = await supabaseAdmin
+            .from('task_comments')
+            .update({
+                attachment_archived: true,
+                attachment_url: null,
+                attachment_storage_path: null,
+            })
+            .in('id', ids);
+        if (updErr) throw updErr;
+
+        logger.info({ purged: paths.length, daysOld }, 'Expired revision images purged');
+        return { purged: paths.length };
     }
 
     async _resolveAuthorName(userId, fallbackName) {
@@ -356,6 +501,7 @@ export class TasksService {
         body,
         attachmentUrl = null,
         attachmentFileId = null,
+        attachmentStoragePath = null,
         attachmentName = null,
         attachmentVersion = null,
     }) {
@@ -369,6 +515,7 @@ export class TasksService {
                 body,
                 attachment_url: attachmentUrl,
                 attachment_file_id: attachmentFileId,
+                attachment_storage_path: attachmentStoragePath,
                 attachment_name: attachmentName,
                 attachment_version: attachmentVersion,
             });

@@ -3,7 +3,7 @@ import * as UsersController from './users.controller.js';
 import { authGuard } from '../../middleware/authGuard.js';
 import { roleGuard } from '../../middleware/roleGuard.js';
 import { validate } from '../../middleware/validator.js';
-import { createUserValidation, updateUserValidation } from './users.validation.js';
+import { createUserValidation, updateUserValidation, updateUserStatusValidation } from './users.validation.js';
 
 const router = Router();
 
@@ -23,6 +23,8 @@ router.post('/', authGuard, roleGuard('admin'), validate(createUserValidation), 
 router.get('/:id', authGuard, pimpinanOrSdm, UsersController.getById);
 router.patch('/me', authGuard, validate(updateUserValidation), UsersController.updateMe);
 router.put('/:id', authGuard, roleGuard('admin'), validate(updateUserValidation), UsersController.update);
+router.patch('/:id/status', authGuard, roleGuard('admin'), validate(updateUserStatusValidation), UsersController.updateStatus);
+router.post('/:id/reset-password', authGuard, roleGuard('admin'), UsersController.generatePasswordResetLink);
 router.delete('/:id', authGuard, roleGuard('admin'), UsersController.remove);
 
 export default router;

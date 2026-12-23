@@ -1,5 +1,5 @@
 import { body } from 'express-validator';
-import { TASK_STATUSES, TASK_PRIORITIES } from '../../config/constants.js';
+import { TASK_STATUSES, TASK_PRIORITIES, SOCIAL_MEDIA_STATUSES } from '../../config/constants.js';
 
 const EVIDENCE_TYPES = ['foto', 'video', 'desain', 'dokumen', 'lainnya'];
 
@@ -40,6 +40,8 @@ export const updateTaskValidation = [
 export const updateStatusValidation = [
     body('status').isIn(TASK_STATUSES).withMessage(`Status harus: ${TASK_STATUSES.join(', ')}`),
     body('revision_note').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 2000 }).withMessage('Catatan revisi maksimal 2000 karakter'),
+    body('revision_image_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true }).withMessage('URL gambar revisi tidak valid'),
+    body('revision_storage_path').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 300 }),
 ];
 
 export const submitEvidenceValidation = [
@@ -55,4 +57,12 @@ export const submitEvidenceValidation = [
 export const createTaskCommentValidation = [
     body('body').trim().notEmpty().withMessage('Komentar tidak boleh kosong').isLength({ max: 2000 }).withMessage('Komentar maksimal 2000 karakter'),
     body('comment_type').optional().isIn(['comment', 'revision', 'submission', 'approval']).withMessage('Tipe komentar tidak valid'),
+    body('attachment_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true }).withMessage('URL lampiran tidak valid'),
+    body('attachment_storage_path').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 300 }),
+    body('attachment_name').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 200 }),
+];
+
+export const updateSocialMediaValidation = [
+    body('social_media_status').isIn(SOCIAL_MEDIA_STATUSES).withMessage(`Status publikasi harus: ${SOCIAL_MEDIA_STATUSES.join(', ')}`),
+    body('social_media_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['http', 'https'] }).withMessage('Link postingan sosmed harus URL http/https yang valid'),
 ];

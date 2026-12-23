@@ -65,7 +65,7 @@ export const authGuard = async (req, res, next) => {
             .from('profiles')
             .select(`
                 id, email, full_name, base_role, status, email_verified,
-                is_profile_complete, nomor_induk, rejection_reason,
+                is_profile_complete, nomor_induk, rejection_reason, status_reason,
                 total_poin, avatar_url, bio, alamat, no_hp,
                 divisi_id, divisi:divisi_id ( id, nama )
             `)
@@ -97,6 +97,7 @@ export const authGuard = async (req, res, next) => {
             status: profile.status,
             email_verified: profile.email_verified,
             rejection_reason: profile.rejection_reason,
+            status_reason: profile.status_reason,
             is_profile_complete: profile.is_profile_complete,
             nomor_induk: profile.nomor_induk,
             total_poin: profile.total_poin ?? 0,

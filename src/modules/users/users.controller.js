@@ -88,6 +88,24 @@ export const remove = async (req, res, next) => {
     } catch (err) { next(err); }
 };
 
+export const generatePasswordResetLink = async (req, res, next) => {
+    try {
+        const result = await usersService.generatePasswordResetLink(req.params.id, req.user.id);
+        return ApiResponse.success(res, result, 'Tautan reset kata sandi berhasil dibuat');
+    } catch (err) { next(err); }
+};
+
+export const updateStatus = async (req, res, next) => {
+    try {
+        const data = await usersService.updateStatus(
+            req.params.id,
+            { status: req.body.status, reason: req.body.reason },
+            req.user.id
+        );
+        return ApiResponse.success(res, data, 'Status akun berhasil diperbarui');
+    } catch (err) { next(err); }
+};
+
 export const updateMe = async (req, res, next) => {
     try {
         const { full_name, bio, avatar_url, divisi_id, alamat, no_hp } = req.body;

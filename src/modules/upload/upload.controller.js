@@ -190,3 +190,49 @@ export const uploadEvidence = async (req, res, next) => {
         next(err);
     }
 };
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const uploadRevisionImage = async (req, res, next) => {
+    try {
+        if (!req.file) {
+            return res.status(400).json({ success: false, message: 'Tidak ada gambar revisi yang diunggah' });
+        }
+
+        const taskId = String(req.body?.task_id || '').trim();
+        if (!UUID_REGEX.test(taskId)) {
+            return res.status(400).json({ success: false, message: 'task_id wajib berupa UUID yang valid' });
+        }
+
+        const file = req.file;
+        const ext = (file.originalname.split('.').pop() || '').toLowerCase();
+        if (!hasAllowedFileType(file, IMAGE_MIME_BY_EXTENSION)) {
+            return res.status(400).json({ success: false, message: 'Format screenshot tidak didukung. Gunakan PNG, JPG, atau WEBP.' });
+        }
+
+        const token = crypto.randomBytes(6).toString('hex');
+        const storagePath = `revisions/${taskId}/${Date.now()}-${token}.${ext}`;
+
+        await ensureBucket('task-revisions', true);
+
+        const { error } = await supabaseAdmin.storage
+            .from('task-revisions')
+            .upload(storagePath, file.buffer, {
+                contentType: file.mimetype,
+                upsert: false,
+            });
+        if (error) throw error;
+
+        const { data: publicData } = supabaseAdmin.storage
+            .from('task-revisions')
+            .getPublicUrl(storagePath);
+
+        return ApiResponse.success(
+            res,
+            { url: publicData.publicUrl, storage_path: storagePath },
+            'Screenshot revisi berhasil diunggah'
+        );
+    } catch (err) {
+        next(err);
+    }
+};

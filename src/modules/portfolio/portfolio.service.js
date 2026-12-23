@@ -11,11 +11,12 @@ export class PortfolioService {
         const profileSelect = 'id, full_name, nomor_induk, avatar_url, bio, total_poin, status, divisi:divisi_id(id, nama)';
         let profile = null;
 
+        // Portofolio publik tetap tersimpan untuk alumni (inactive), tetapi disembunyikan untuk akun banned/pending/rejected.
         const byNis = await supabaseAdmin
             .from('profiles')
             .select(profileSelect)
             .eq('nomor_induk', key)
-            .eq('status', 'active')
+            .in('status', ['active', 'inactive'])
             .maybeSingle();
         if (byNis.error) throw byNis.error;
         profile = byNis.data;
@@ -25,7 +26,7 @@ export class PortfolioService {
                 .from('profiles')
                 .select(profileSelect)
                 .eq('id', key)
-                .eq('status', 'active')
+                .in('status', ['active', 'inactive'])
                 .maybeSingle();
             if (byId.error) throw byId.error;
             profile = byId.data;

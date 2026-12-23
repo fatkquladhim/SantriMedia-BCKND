@@ -20,3 +20,8 @@ export const createUserValidation = [
     body('base_role').optional().isIn(BASE_ROLES).withMessage('Role tidak valid'),
     body('divisi_id').optional({ nullable: true }).isUUID().withMessage('Divisi ID harus UUID'),
 ];
+
+export const updateUserStatusValidation = [
+    body('status').isIn(['active', 'inactive', 'banned']).withMessage('Status harus active, inactive, atau banned'),
+    body('reason').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 500 }).withMessage('Alasan maksimal 500 karakter'),
+];
