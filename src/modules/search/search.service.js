@@ -32,6 +32,7 @@ export class SearchService {
             ? supabaseAdmin
                 .from('profiles')
                 .select('id, full_name, email, avatar_url')
+                .eq('status', 'active')
                 .or(`full_name.ilike.%${safeQuery}%,email.ilike.%${safeQuery}%`)
                 .limit(6)
             : Promise.resolve({ data: [] });

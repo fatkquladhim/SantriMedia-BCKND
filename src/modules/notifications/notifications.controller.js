@@ -29,3 +29,17 @@ export const markAllAsRead = async (req, res, next) => {
         return ApiResponse.success(res, null, 'All notifications marked as read');
     } catch (err) { next(err); }
 };
+
+export const remove = async (req, res, next) => {
+    try {
+        await notificationService.deleteOne(req.params.id, req.user.id);
+        return ApiResponse.success(res, null, 'Notifikasi berhasil dihapus');
+    } catch (err) { next(err); }
+};
+
+export const removeAll = async (req, res, next) => {
+    try {
+        await notificationService.deleteAll(req.user.id);
+        return ApiResponse.success(res, null, 'Semua notifikasi berhasil dihapus');
+    } catch (err) { next(err); }
+};

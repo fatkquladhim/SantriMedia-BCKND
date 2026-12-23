@@ -3,6 +3,8 @@ import cron from 'node-cron';
 import { logger } from '../shared/logger.js';
 import { StaffAlatService } from '../modules/staff-alat/staffAlat.service.js';
 import { InventarisService } from '../modules/inventaris/inventaris.service.js';
+import { IzinService } from '../modules/izin/izin.service.js';
+import { NotificationService } from '../modules/notifications/notifications.service.js';
 
 /**
  * Satu kali pemindaian deadline. Idempoten: memanggilnya dua kali pada hari
@@ -13,7 +15,7 @@ import { InventarisService } from '../modules/inventaris/inventaris.service.js';
  * /api/v1/jobs/deadline-scan (Vercel, tempat in-process cron tidak hidup).
  */
 export async function runDeadlineScan() {
-    const hasil = { sewa: false, peminjaman: false };
+    const hasil = { sewa: false, peminjaman: false, izinExpired: false, notifPruned: false };
 
     try {
         const service = new StaffAlatService();
@@ -29,6 +31,20 @@ export async function runDeadlineScan() {
         hasil.peminjaman = true;
     } catch (err) {
         logger.error({ err }, 'Peminjaman overdue scan failed');
+    }
+
+    try {
+        await new IzinService().expireStalePending();
+        hasil.izinExpired = true;
+    } catch (err) {
+        logger.error({ err }, 'Stale izin malam expiration failed');
+    }
+
+    try {
+        await new NotificationService().pruneOld(30);
+        hasil.notifPruned = true;
+    } catch (err) {
+        logger.error({ err }, 'Old notifications prune failed');
     }
 
     return hasil;

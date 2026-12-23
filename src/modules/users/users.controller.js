@@ -9,6 +9,7 @@ export const list = async (req, res, next) => {
     try {
         const { page, limit, offset } = parsePagination(req.query);
         const { search, role } = req.query;
+        const status = req.user.base_role === 'admin' && req.query.status ? String(req.query.status) : 'active';
         let { divisi_id } = req.query;
 
         // Scoping ditentukan server, bukan oleh parameter klien: selain admin/SDM
@@ -21,7 +22,7 @@ export const list = async (req, res, next) => {
             divisi_id = req.user.divisi_id;
         }
 
-        const { data, total } = await usersService.list({ page, limit, offset, search, role, divisiId: divisi_id });
+        const { data, total } = await usersService.list({ page, limit, offset, search, role, divisiId: divisi_id, status });
         return ApiResponse.paginated(res, data, { page, limit, total });
     } catch (err) { next(err); }
 };

@@ -167,7 +167,7 @@ export class InventarisService {
 
     async listPeminjaman({ offset, limit, userId, status }) {
         let query = supabaseAdmin.from('peminjaman_alat')
-            .select('*, alat:alat_id(id, nama, kategori), user:user_id(id, full_name), approver:approved_by(id, full_name)', { count: 'exact' });
+            .select('*, alat:alat_id(id, nama, kategori), user:user_id(id, full_name, avatar_url), approver:approved_by(id, full_name, avatar_url)', { count: 'exact' });
         if (userId) query = query.eq('user_id', userId);
         if (status) {
             query = status.includes(',')

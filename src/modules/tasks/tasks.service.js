@@ -11,7 +11,7 @@ export class TasksService {
     async list({ offset, limit, status, assignedTo, divisiId, createdBy, search, scheduled }) {
         let query = supabaseAdmin
             .from('tasks')
-            .select('*, assigned_user:assigned_to(id, full_name), creator:created_by(id, full_name), divisi:divisi_id(id, nama)', { count: 'exact' });
+            .select('*, assigned_user:assigned_to(id, full_name, avatar_url), creator:created_by(id, full_name, avatar_url), divisi:divisi_id(id, nama)', { count: 'exact' });
 
         if (status) {
             const statusMap = { 'in progress': 'in_progress' };
@@ -43,7 +43,7 @@ export class TasksService {
     async getById(id) {
         const { data, error } = await supabaseAdmin
             .from('tasks')
-            .select('*, assigned_user:assigned_to(id, full_name, email), creator:created_by(id, full_name), divisi:divisi_id(id, nama)')
+            .select('*, assigned_user:assigned_to(id, full_name, email, avatar_url), creator:created_by(id, full_name, avatar_url), divisi:divisi_id(id, nama)')
             .eq('id', id)
             .single();
         if (error?.code === 'PGRST116') throw new NotFoundError('Task');

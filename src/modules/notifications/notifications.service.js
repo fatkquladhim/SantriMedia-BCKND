@@ -63,4 +63,37 @@ export class NotificationService {
         if (error) throw error;
         return data;
     }
+
+    async deleteOne(id, userId) {
+        const { error } = await supabaseAdmin
+            .from('notifications')
+            .delete()
+            .eq('id', id)
+            .eq('user_id', userId);
+
+        if (error) throw error;
+        return true;
+    }
+
+    async deleteAll(userId) {
+        const { error } = await supabaseAdmin
+            .from('notifications')
+            .delete()
+            .eq('user_id', userId);
+
+        if (error) throw error;
+        return true;
+    }
+
+    async pruneOld(days = 30) {
+        const cutoff = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+        const { data, error } = await supabaseAdmin
+            .from('notifications')
+            .delete()
+            .lt('created_at', cutoff)
+            .select('id');
+
+        if (error) throw error;
+        return data?.length || 0;
+    }
 }

@@ -4,10 +4,14 @@ import { invalidateUserCache } from '../../middleware/authGuard.js';
 import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
 
 export class UsersService {
-    async list({ limit, offset, search, role, divisiId }) {
+    async list({ limit, offset, search, role, divisiId, status = 'active' }) {
         let query = supabaseAdmin
             .from('profiles')
             .select('*, divisi:divisi_id(id, nama), dynamic_permissions:user_permissions!user_permissions_user_id_fkey(permission)', { count: 'exact' });
+
+        if (status && status !== 'all') {
+            query = query.eq('status', status);
+        }
 
         if (search) {
             const safeSearch = sanitizePostgrestFilter(search);

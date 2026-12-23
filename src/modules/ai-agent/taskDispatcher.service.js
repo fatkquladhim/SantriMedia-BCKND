@@ -23,6 +23,7 @@ export class TaskDispatcherService {
             .select('id, full_name, nomor_induk')
             .eq('divisi_id', divisiId)
             .eq('base_role', 'user')
+            .eq('status', 'active')
             .eq('is_profile_complete', true);
 
         if (!members || members.length === 0) {

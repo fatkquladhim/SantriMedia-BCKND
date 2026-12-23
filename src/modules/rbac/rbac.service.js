@@ -9,7 +9,7 @@ export class RbacService {
     async getUserPermissions(userId) {
         const { data: profile, error: profileError } = await supabaseAdmin
             .from('profiles')
-            .select('id, full_name, email, base_role')
+            .select('id, full_name, email, base_role, avatar_url')
             .eq('id', userId)
             .single();
         if (profileError) throw profileError;

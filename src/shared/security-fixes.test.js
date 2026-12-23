@@ -6,7 +6,9 @@ import { supabaseAdmin } from '../config/supabase.js';
 import { getById } from '../modules/users/users.controller.js';
 import { upsert as upsertGrade } from '../modules/grading/grading.controller.js';
 import { GradingAssistantService } from '../modules/ai-agent/gradingAssistant.service.js';
-import { AppError } from './errors.js';
+import { remove as removeTask } from '../modules/tasks/tasks.controller.js';
+import { UsersService } from '../modules/users/users.service.js';
+import { AppError, ConflictError } from './errors.js';
 
 test('sanitizePostgrestFilter strips .or() syntax delimiters and escapes LIKE wildcards', () => {
     assert.equal(sanitizePostgrestFilter('ahmad,id.not.is.null'), 'ahmadid.not.is.null');
@@ -110,4 +112,46 @@ test('GradingAssistantService.recommendGrade rejects invalid periode format befo
         svc.recommendGrade('u1', '2026-13', { apiKey: 'sk-test' }),
         err => err instanceof AppError && err.statusCode === 400
     );
+});
+
+test('TasksController.remove blocks hard-deleting a done task to preserve portfolio', async () => {
+    const originalFrom = supabaseAdmin.from;
+    supabaseAdmin.from = () => ({
+        select: () => ({
+            eq: () => ({
+                single: async () => ({ data: { id: 't1', status: 'done', divisi_id: 'div-1' }, error: null }),
+            }),
+        }),
+    });
+
+    try {
+        let forwardedErr = null;
+        await removeTask(
+            { params: { id: 't1' }, user: { id: 'admin-1', base_role: 'admin', dynamic_permissions: [] } },
+            { status: () => ({ json: () => {} }) },
+            (err) => { forwardedErr = err; }
+        );
+        assert.ok(forwardedErr instanceof ConflictError);
+    } finally {
+        supabaseAdmin.from = originalFrom;
+    }
+});
+
+test('UsersService.list defaults to filtering status=active so rejected accounts do not leak', async () => {
+    const originalFrom = supabaseAdmin.from;
+    const eqCalls = [];
+    const chain = {
+        select() { return chain; },
+        eq(col, val) { eqCalls.push([col, val]); return chain; },
+        order() { return chain; },
+        range: async () => ({ data: [], count: 0, error: null }),
+    };
+    supabaseAdmin.from = () => chain;
+
+    try {
+        await new UsersService().list({ limit: 20, offset: 0 });
+        assert.deepEqual(eqCalls, [['status', 'active']]);
+    } finally {
+        supabaseAdmin.from = originalFrom;
+    }
 });

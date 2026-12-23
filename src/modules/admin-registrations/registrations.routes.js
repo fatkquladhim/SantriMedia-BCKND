@@ -24,5 +24,6 @@ router.get('/:id', validate(registrationIdParamValidation), C.getById);
 router.post('/:id/approve', validate(approveValidation), C.approve);
 router.post('/:id/reject', validate(rejectValidation), C.reject);
 router.post('/:id/reinstate', validate(registrationIdParamValidation), C.reinstate);
+router.delete('/:id', validate(registrationIdParamValidation), C.removeRejected);
 
 export default router;

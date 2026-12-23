@@ -164,12 +164,15 @@ export const update = async (req, res, next) => {
 
 export const remove = async (req, res, next) => {
     try {
+        const task = await tasksService.getById(req.params.id);
         if (req.user.base_role !== 'admin') {
-            const task = await tasksService.getById(req.params.id);
             const hasDivisiPerm = hasTaskDivisionPermission(req.user, task.divisi_id);
             if (!hasDivisiPerm) {
                 return res.status(403).json({ success: false, message: 'Akses ditolak. Anda tidak berwenang menghapus tugas di divisi ini.' });
             }
+        }
+        if (task.status === 'done') {
+            throw new ConflictError('Tugas yang sudah selesai tidak dapat dihapus agar karya portofolio dan poin anggota tetap terjaga.');
         }
         await tasksService.delete(req.params.id);
         return ApiResponse.success(res, null, 'Task berhasil dihapus');

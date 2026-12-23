@@ -9,7 +9,7 @@ export class IzinService {
     async list({ offset, limit, userId, status, reqUser, isManagement }) {
         let query = supabaseAdmin
             .from('izin_malam')
-            .select('*, user:user_id(id, full_name, nomor_induk), approver:approved_by(id, full_name)', { count: 'exact' });
+            .select('*, user:user_id(id, full_name, nomor_induk, avatar_url), approver:approved_by(id, full_name, avatar_url)', { count: 'exact' });
             
         if (userId) query = query.eq('user_id', userId);
         
@@ -60,7 +60,11 @@ export class IzinService {
             throw new ForbiddenError('Hanya Staf Kantor atau Admin yang dapat memberikan persetujuan izin.');
         }
 
-        const { data: current } = await supabaseAdmin.from('izin_malam').select('status, user_id').eq('id', id).maybeSingle();
+        const { data: current } = await supabaseAdmin
+            .from('izin_malam')
+            .select('status, user_id, estimasi_kembali')
+            .eq('id', id)
+            .maybeSingle();
         if (!current) throw new NotFoundError('Izin malam');
 
         if (current.user_id === userId) {
@@ -69,6 +73,19 @@ export class IzinService {
 
         if (current.status !== 'pending') {
             throw new ConflictError('Hanya izin berstatus "Menunggu" yang dapat disetujui.');
+        }
+
+        if (current.estimasi_kembali && new Date(current.estimasi_kembali) < new Date()) {
+            await supabaseAdmin
+                .from('izin_malam')
+                .update({
+                    status: 'rejected',
+                    catatan_approval: 'Kedaluwarsa otomatis karena melewati estimasi kembali.',
+                    updated_at: new Date().toISOString(),
+                })
+                .eq('id', id)
+                .eq('status', 'pending');
+            throw new ConflictError('Izin malam sudah melewati estimasi kembali dan otomatis kedaluwarsa.');
         }
 
         const { data, error } = await supabaseAdmin.from('izin_malam')
@@ -157,6 +174,31 @@ export class IzinService {
 
         logger.info({ izinId: id, userId }, 'Izin rejected and student notified');
         return data;
+    }
+
+    /**
+     * Tandai izin malam berstatus 'pending' yang sudah melewati estimasi_kembali
+     * agar tidak menumpuk di antrean persetujuan.
+     */
+    async expireStalePending() {
+        const nowIso = new Date().toISOString();
+        const { data, error } = await supabaseAdmin
+            .from('izin_malam')
+            .update({
+                status: 'rejected',
+                catatan_approval: 'Kedaluwarsa otomatis karena melewati estimasi kembali.',
+                updated_at: nowIso,
+            })
+            .eq('status', 'pending')
+            .lt('estimasi_kembali', nowIso)
+            .select('id');
+
+        if (error) throw error;
+        const count = data?.length || 0;
+        if (count > 0) {
+            logger.info({ count }, 'Expired stale pending izin malam records');
+        }
+        return count;
     }
 }
 

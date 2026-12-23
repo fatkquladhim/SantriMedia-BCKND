@@ -50,3 +50,10 @@ export const reinstate = async (req, res, next) => {
         return ApiResponse.success(res, result, 'Pendaftaran dikembalikan ke antrean.');
     } catch (err) { next(err); }
 };
+
+export const removeRejected = async (req, res, next) => {
+    try {
+        const result = await registrationsService.removeRejected(req.params.id, req.user.id);
+        return ApiResponse.success(res, result, 'Data pendaftaran yang ditolak berhasil dihapus permanen.');
+    } catch (err) { next(err); }
+};

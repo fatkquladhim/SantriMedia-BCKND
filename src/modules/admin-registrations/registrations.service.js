@@ -4,9 +4,12 @@ import { NotFoundError, ConflictError, ValidationError } from '../../shared/erro
 import { sendApprovalMagicLink } from '../../shared/email.service.js';
 import { invalidateUserCache } from '../../middleware/authGuard.js';
 import { auditAdmin } from '../../shared/audit.js';
+import { UsersService } from '../users/users.service.js';
+
+const usersService = new UsersService();
 
 const PROFILE_SELECT = `
-    id, email, full_name, status, email_verified, base_role,
+    id, email, full_name, avatar_url, status, email_verified, base_role,
     nomor_induk, rejection_reason, created_at, approved_at
 `;
 
@@ -194,5 +197,27 @@ export class RegistrationsService {
 
         invalidateUserCache(userId);
         return data;
+    }
+
+    /**
+     * Hapus permanen pendaftaran yang sudah ditolak (membersihkan profil & akun Auth).
+     */
+    async removeRejected(userId, adminId) {
+        const registration = await this.getById(userId);
+
+        if (registration.status !== 'rejected') {
+            throw new ConflictError('Hanya pendaftaran berstatus ditolak yang dapat dihapus permanen dari antrean ini.');
+        }
+
+        await usersService.remove(userId);
+
+        await auditAdmin.action(
+            adminId,
+            'registration.delete_rejected',
+            { userId, email: registration.email },
+            'warning'
+        );
+
+        return { id: userId, deleted: true };
     }
 }

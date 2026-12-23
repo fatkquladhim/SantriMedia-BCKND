@@ -4,7 +4,7 @@ import { logger } from '../../shared/logger.js';
 export class GradingService {
     async list({ offset, limit, periode, isPublished }) {
         let query = supabaseAdmin.from('grade_history')
-            .select('*, user:user_id(id, full_name, nomor_induk), publisher:published_by(id, full_name)', { count: 'exact' });
+            .select('*, user:user_id(id, full_name, nomor_induk, avatar_url), publisher:published_by(id, full_name)', { count: 'exact' });
         if (periode) query = query.eq('periode', periode);
         if (isPublished !== undefined) query = query.eq('is_published', isPublished);
         const { data, count, error } = await query.order('created_at', { ascending: false }).range(offset, offset + limit - 1);

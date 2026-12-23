@@ -77,4 +77,29 @@ test('IzinService.approve and reject block self-action and non-pending records',
     } finally {
         restore();
     }
+
+    // Expired pending izin cannot be approved and gets auto-expired
+    let expiredUpdate = null;
+    restore = mockFrom(() => ({
+        select: () => ({
+            eq: () => ({
+                maybeSingle: async () => ({
+                    data: { status: 'pending', user_id: 'santri-2', estimasi_kembali: '2020-01-01T00:00:00Z' },
+                    error: null,
+                }),
+            }),
+        }),
+        update(payload) {
+            expiredUpdate = payload;
+            return {
+                eq: () => ({ eq: async () => ({ error: null }) }),
+            };
+        },
+    }));
+    try {
+        await assert.rejects(izinService.approve('izin-old', staf, 'ok'), ConflictError);
+        assert.equal(expiredUpdate?.status, 'rejected');
+    } finally {
+        restore();
+    }
 });
