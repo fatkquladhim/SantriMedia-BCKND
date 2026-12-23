@@ -65,4 +65,6 @@ export const createTaskCommentValidation = [
 export const updateSocialMediaValidation = [
     body('social_media_status').isIn(SOCIAL_MEDIA_STATUSES).withMessage(`Status publikasi harus: ${SOCIAL_MEDIA_STATUSES.join(', ')}`),
     body('social_media_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['http', 'https'] }).withMessage('Link postingan sosmed harus URL http/https yang valid'),
+    body('social_media_platform').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 120 }).withMessage('Nama platform maksimal 120 karakter'),
+    body('social_media_scheduled_at').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Jadwal tayang harus format ISO 8601'),
 ];

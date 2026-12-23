@@ -6,6 +6,20 @@ import { canViewTask, hasTaskDivisionPermission, isTaskAssigneeInDivision, isUse
 
 const tasksService = new TasksService();
 
+function isFutureScheduled(task) {
+    if (!task?.scheduled_at) return false;
+    const startMs = Date.parse(task.scheduled_at);
+    return !Number.isNaN(startMs) && startMs > Date.now();
+}
+
+function formatScheduleDate(iso) {
+    return new Date(iso).toLocaleDateString('id-ID', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+    });
+}
+
 function sanitizeRevisionPath(taskId, rawPath) {
     if (typeof rawPath !== 'string' || !rawPath.trim()) return null;
     const trimmed = rawPath.trim();
@@ -38,6 +52,8 @@ export const updateSocialMedia = async (req, res, next) => {
             {
                 status: req.body.social_media_status,
                 url: req.body.social_media_url || null,
+                platform: req.body.social_media_platform || null,
+                scheduledAt: req.body.social_media_scheduled_at || null,
             },
             req.user.id
         );
@@ -48,7 +64,7 @@ export const updateSocialMedia = async (req, res, next) => {
 export const list = async (req, res, next) => {
     try {
         const { page, limit, offset } = parsePagination(req.query);
-        const { status, search, scheduled } = req.query;
+        const { status, search, scheduled, calendar_from, calendar_to } = req.query;
         let { assigned_to, divisi_id } = req.query;
 
         // STRICT PERMISSION FILTERING
@@ -75,6 +91,8 @@ export const list = async (req, res, next) => {
 
         const { data, total } = await tasksService.list({
             offset, limit, status, search, scheduled,
+            calendarFrom: calendar_from,
+            calendarTo: calendar_to,
             assignedTo: assigned_to,
             divisiId: divisi_id
         });
@@ -147,6 +165,9 @@ export const updateStatus = async (req, res, next) => {
             const revision = task.status === 'review' && leaderRevision && (isAdmin || task.assigned_to !== user.id);
             if (!memberClaim && !revision) {
                 throw new ForbiddenError('Anda tidak berwenang mengambil atau mengembalikan tugas ini ke tahap pengerjaan.');
+            }
+            if (memberClaim && isFutureScheduled(task)) {
+                throw new ConflictError(`Tugas ini dijadwalkan mulai pada ${formatScheduleDate(task.scheduled_at)} dan belum dapat dikerjakan.`);
             }
         } else if (status === 'review') {
             if (task.status !== 'in_progress' || !isUserTaskAssignee(user, task)) {
@@ -235,6 +256,9 @@ export const submitEvidence = async (req, res, next) => {
     try {
         const task = await tasksService.getById(req.params.id);
         if (!isUserTaskAssignee(req.user, task)) throw new NotFoundError('Task');
+        if (isFutureScheduled(task)) {
+            throw new ConflictError(`Tugas ini dijadwalkan mulai pada ${formatScheduleDate(task.scheduled_at)} dan belum dapat diserahkan.`);
+        }
         const {
             evidence_url,
             evidence_file_id,

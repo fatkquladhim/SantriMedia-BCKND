@@ -75,11 +75,15 @@ export class NotificationService {
         return true;
     }
 
-    async deleteAll(userId) {
-        const { error } = await supabaseAdmin
+    async deleteAll(userId, { onlyRead = false } = {}) {
+        let query = supabaseAdmin
             .from('notifications')
             .delete()
             .eq('user_id', userId);
+        if (onlyRead) {
+            query = query.eq('is_read', true);
+        }
+        const { error } = await query;
 
         if (error) throw error;
         return true;

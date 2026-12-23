@@ -39,7 +39,12 @@ export const remove = async (req, res, next) => {
 
 export const removeAll = async (req, res, next) => {
     try {
-        await notificationService.deleteAll(req.user.id);
-        return ApiResponse.success(res, null, 'Semua notifikasi berhasil dihapus');
+        const onlyRead = req.query.only_read === 'true';
+        await notificationService.deleteAll(req.user.id, { onlyRead });
+        return ApiResponse.success(
+            res,
+            null,
+            onlyRead ? 'Notifikasi yang sudah dibaca berhasil dihapus' : 'Semua notifikasi berhasil dihapus'
+        );
     } catch (err) { next(err); }
 };

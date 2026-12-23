@@ -6,8 +6,9 @@ import { supabaseAdmin } from '../config/supabase.js';
 import { getById } from '../modules/users/users.controller.js';
 import { upsert as upsertGrade } from '../modules/grading/grading.controller.js';
 import { GradingAssistantService } from '../modules/ai-agent/gradingAssistant.service.js';
-import { remove as removeTask } from '../modules/tasks/tasks.controller.js';
+import { remove as removeTask, updateStatus as updateTaskStatus, submitEvidence as submitTaskEvidence } from '../modules/tasks/tasks.controller.js';
 import { TasksService } from '../modules/tasks/tasks.service.js';
+import { NotificationService } from '../modules/notifications/notifications.service.js';
 import { UsersService } from '../modules/users/users.service.js';
 import { accountActive } from '../middleware/accountActive.js';
 import { AppError, ConflictError, NotFoundError } from './errors.js';
@@ -356,5 +357,72 @@ test('TasksService._purgeTaskRevisionImages removes storage files and marks comm
     } finally {
         supabaseAdmin.from = originalFrom;
         supabaseAdmin.storage.from = originalStorageFrom;
+    }
+});
+
+test('TasksController blocks starting or submitting a task scheduled in the future', async () => {
+    const originalFrom = supabaseAdmin.from;
+    const futureIso = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+    supabaseAdmin.from = () => ({
+        select: () => ({
+            eq: () => ({
+                single: async () => ({
+                    data: {
+                        id: 't-future',
+                        status: 'todo',
+                        assigned_to: 'u1',
+                        divisi_id: 'div-1',
+                        scheduled_at: futureIso,
+                    },
+                    error: null,
+                }),
+            }),
+        }),
+    });
+
+    try {
+        let startErr = null;
+        await updateTaskStatus(
+            {
+                params: { id: 't-future' },
+                body: { status: 'in_progress' },
+                user: { id: 'u1', base_role: 'user', divisi_id: 'div-1', permissions: [] },
+            },
+            { status: () => ({ json: () => {} }) },
+            (err) => { startErr = err; }
+        );
+        assert.ok(startErr instanceof ConflictError);
+
+        let submitErr = null;
+        await submitTaskEvidence(
+            {
+                params: { id: 't-future' },
+                body: { evidence_url: 'https://drive.google.com/file/d/abc/view' },
+                user: { id: 'u1', base_role: 'user', divisi_id: 'div-1', permissions: [] },
+            },
+            { status: () => ({ json: () => {} }) },
+            (err) => { submitErr = err; }
+        );
+        assert.ok(submitErr instanceof ConflictError);
+    } finally {
+        supabaseAdmin.from = originalFrom;
+    }
+});
+
+test('NotificationService.deleteAll respects onlyRead flag when deleting read notifications', async () => {
+    const originalFrom = supabaseAdmin.from;
+    const eqCalls = [];
+    const chain = {
+        delete() { return chain; },
+        eq(col, val) { eqCalls.push([col, val]); return chain; },
+        then(resolve) { return resolve({ error: null }); },
+    };
+    supabaseAdmin.from = () => chain;
+
+    try {
+        await new NotificationService().deleteAll('u1', { onlyRead: true });
+        assert.deepEqual(eqCalls, [['user_id', 'u1'], ['is_read', true]]);
+    } finally {
+        supabaseAdmin.from = originalFrom;
     }
 });

@@ -1,7 +1,11 @@
+import { createRequire } from 'node:module';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import { env } from './config/environment.js';
+
+const require = createRequire(import.meta.url);
+const { version: appVersion } = require('../package.json');
 import { errorHandler } from './middleware/errorHandler.js';
 import { apiLimiter } from './middleware/rateLimiter.js';
 
@@ -88,6 +92,7 @@ app.get('/api/health', (req, res) => {
     res.json({
         status: 'ok',
         service: 'erp-pesantren-backend',
+        version: appVersion,
         timestamp: new Date().toISOString(),
         environment: env.nodeEnv,
     });

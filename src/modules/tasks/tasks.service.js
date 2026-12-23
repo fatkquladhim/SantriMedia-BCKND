@@ -8,7 +8,7 @@ const notificationService = new NotificationService();
 const driveService = new DriveService();
 
 export class TasksService {
-    async list({ offset, limit, status, assignedTo, divisiId, createdBy, search, scheduled }) {
+    async list({ offset, limit, status, assignedTo, divisiId, createdBy, search, scheduled, calendarFrom, calendarTo }) {
         let query = supabaseAdmin
             .from('tasks')
             .select('*, assigned_user:assigned_to(id, full_name, avatar_url), creator:created_by(id, full_name, avatar_url), divisi:divisi_id(id, nama)', { count: 'exact' });
@@ -25,6 +25,17 @@ export class TasksService {
         if (assignedTo) query = query.eq('assigned_to', assignedTo);
         if (search) query = query.ilike('judul', `%${search}%`);
         if (scheduled === 'upcoming') query = query.gt('scheduled_at', new Date().toISOString());
+        if (calendarFrom && calendarTo) {
+            const fromMs = Date.parse(String(calendarFrom));
+            const toMs = Date.parse(String(calendarTo));
+            if (!Number.isNaN(fromMs) && !Number.isNaN(toMs)) {
+                const fromIso = new Date(fromMs).toISOString();
+                const toIso = new Date(toMs).toISOString();
+                query = query.or(
+                    `and(scheduled_at.gte.${fromIso},scheduled_at.lte.${toIso}),and(deadline.gte.${fromIso},deadline.lte.${toIso})`
+                );
+            }
+        }
 
         if (divisiId) {
             if (Array.isArray(divisiId)) query = query.in('divisi_id', divisiId);
@@ -44,7 +55,7 @@ export class TasksService {
         let query = supabaseAdmin
             .from('tasks')
             .select(
-                'id, judul, deskripsi, poin, awarded_points, point_note, evidence_url, evidence_file_id, evidence_mime_type, evidence_note, evidence_type, show_in_portfolio, completed_at, updated_at, social_media_status, social_media_url, social_media_published_at, assigned_to, assigned_name, assigned_user:assigned_to(id, full_name, avatar_url, nomor_induk), divisi:divisi_id(id, nama), publisher:social_media_published_by(id, full_name)',
+                'id, judul, deskripsi, poin, awarded_points, point_note, evidence_url, evidence_file_id, evidence_mime_type, evidence_note, evidence_type, show_in_portfolio, completed_at, updated_at, social_media_status, social_media_url, social_media_platform, social_media_scheduled_at, social_media_published_at, assigned_to, assigned_name, assigned_user:assigned_to(id, full_name, avatar_url, nomor_induk), divisi:divisi_id(id, nama), publisher:social_media_published_by(id, full_name)',
                 { count: 'exact' }
             )
             .eq('status', 'done')
@@ -62,7 +73,7 @@ export class TasksService {
         return { data: data || [], total: count || 0 };
     }
 
-    async updateSocialMedia(id, { status, url }, userId) {
+    async updateSocialMedia(id, { status, url, platform, scheduledAt }, userId) {
         const task = await this.getById(id);
         if (task.status !== 'done') {
             throw new ConflictError('Hanya tugas yang sudah selesai (ACC) yang dapat diperbarui status publikasi sosmednya.');
@@ -77,6 +88,8 @@ export class TasksService {
             .update({
                 social_media_status: status,
                 social_media_url: url || null,
+                social_media_platform: platform || null,
+                social_media_scheduled_at: status === 'terjadwal' ? (scheduledAt || null) : (scheduledAt || task.social_media_scheduled_at || null),
                 social_media_published_at: publishedAt,
                 social_media_published_by: userId,
                 updated_at: new Date().toISOString(),
@@ -143,7 +156,7 @@ export class TasksService {
                     title: 'Tugas Baru Didelegasikan',
                     message: `Ketua memberikan tugas baru: "${data.judul}". Silakan cek Papan Tugas.`,
                     type: 'info',
-                    link: `/dashboard/tasks?taskId=${data.id}`
+                    link: `/dashboard/tasks/${data.id}`
                 });
             } catch (notifErr) {
                 logger.error({ notifErr }, 'Failed to send task delegation notification');
@@ -217,7 +230,7 @@ export class TasksService {
                     title: 'Tugas Diverifikasi',
                     message: `Kerja bagus! Tugas "${data.judul}" telah disetujui dan masuk ke Portofolio Anda (+${data.poin} Poin).`,
                     type: 'success',
-                    link: `/dashboard/tasks?taskId=${id}`
+                    link: `/dashboard/tasks/${id}`
                 });
             } catch (err) {
                 logger.error({ err, taskId: id, userId: data.assigned_to }, 'Failed to send task completion notification');
@@ -264,7 +277,7 @@ export class TasksService {
                         title: `Perlu Revisi: "${currentTask.judul}"`,
                         message: trimmedNote || 'Ada catatan dan screenshot revisi baru.',
                         type: 'warning',
-                        link: `/dashboard/tasks?taskId=${id}`,
+                        link: `/dashboard/tasks/${id}`,
                     });
                 } catch (notifErr) {
                     logger.error({ notifErr, taskId: id }, 'Failed to send task revision notification');
@@ -356,7 +369,7 @@ export class TasksService {
                     title: nextVersion > 1 ? `Revisi #${nextVersion} Siap Direview` : 'Tugas Siap Direview',
                     message: `${data.assigned_user?.full_name || 'Anggota'} menyerahkan versi #${nextVersion} untuk "${data.judul}".`,
                     type: 'info',
-                    link: `/dashboard/tasks?taskId=${id}`,
+                    link: `/dashboard/tasks/${id}`,
                 });
             } catch (notifErr) {
                 logger.error({ notifErr, taskId: id }, 'Failed to send task submission notification');
@@ -409,7 +422,7 @@ export class TasksService {
                     title: `Diskusi Tugas: "${task.judul}"`,
                     message: `${authorName}: ${body.trim().slice(0, 120)}`,
                     type: commentType === 'revision' ? 'warning' : 'info',
-                    link: `/dashboard/tasks?taskId=${task.id}`,
+                    link: `/dashboard/tasks/${task.id}`,
                 });
             } catch (notifErr) {
                 logger.error({ notifErr, taskId: task.id }, 'Failed to send task comment notification');
