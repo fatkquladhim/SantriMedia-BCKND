@@ -9,9 +9,10 @@ import { GradingAssistantService } from '../modules/ai-agent/gradingAssistant.se
 import { remove as removeTask, updateStatus as updateTaskStatus, submitEvidence as submitTaskEvidence } from '../modules/tasks/tasks.controller.js';
 import { TasksService } from '../modules/tasks/tasks.service.js';
 import { NotificationService } from '../modules/notifications/notifications.service.js';
+import { create as createAgenda, update as updateAgenda, remove as removeAgenda } from '../modules/agendas/agendas.controller.js';
 import { UsersService } from '../modules/users/users.service.js';
 import { accountActive } from '../middleware/accountActive.js';
-import { AppError, ConflictError, NotFoundError } from './errors.js';
+import { AppError, ConflictError, ForbiddenError, NotFoundError } from './errors.js';
 import { flushAudit } from './audit.js';
 
 test('sanitizePostgrestFilter strips .or() syntax delimiters and escapes LIKE wildcards', () => {
@@ -422,6 +423,55 @@ test('NotificationService.deleteAll respects onlyRead flag when deleting read no
     try {
         await new NotificationService().deleteAll('u1', { onlyRead: true });
         assert.deepEqual(eqCalls, [['user_id', 'u1'], ['is_read', true]]);
+    } finally {
+        supabaseAdmin.from = originalFrom;
+    }
+});
+
+test('AgendasController blocks ketua_divisi from mutating global or other-division agendas', async () => {
+    const originalFrom = supabaseAdmin.from;
+    supabaseAdmin.from = () => ({
+        select: () => ({
+            eq: () => ({
+                maybeSingle: async () => ({
+                    data: {
+                        id: 'ag-global',
+                        judul: 'Rapat Akbar Pesantren',
+                        divisi_id: null,
+                        mulai_at: new Date().toISOString(),
+                        selesai_at: null,
+                    },
+                    error: null,
+                }),
+            }),
+        }),
+    });
+
+    const ketuaUser = { id: 'k1', base_role: 'user', divisi_id: 'div-a', dynamic_permissions: ['ketua_divisi'] };
+    try {
+        let createErr = null;
+        await createAgenda(
+            { body: { judul: 'Rapat Divisi B', divisi_id: 'div-b', mulai_at: new Date().toISOString() }, user: ketuaUser },
+            { status: () => ({ json: () => {} }) },
+            (err) => { createErr = err; }
+        );
+        assert.ok(createErr instanceof ForbiddenError);
+
+        let updateErr = null;
+        await updateAgenda(
+            { params: { id: 'ag-global' }, body: { judul: 'Ubah Global' }, user: ketuaUser },
+            { json: () => {} },
+            (err) => { updateErr = err; }
+        );
+        assert.ok(updateErr instanceof ForbiddenError);
+
+        let deleteErr = null;
+        await removeAgenda(
+            { params: { id: 'ag-global' }, user: ketuaUser },
+            { json: () => {} },
+            (err) => { deleteErr = err; }
+        );
+        assert.ok(deleteErr instanceof ForbiddenError);
     } finally {
         supabaseAdmin.from = originalFrom;
     }

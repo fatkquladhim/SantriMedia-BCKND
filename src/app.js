@@ -25,6 +25,7 @@ import staffAlatRoutes from './modules/staff-alat/staffAlat.routes.js';
 import registrationsRoutes from './modules/admin-registrations/registrations.routes.js';
 import driveRoutes from './modules/drive/drive.routes.js';
 import portfolioRoutes from './modules/portfolio/portfolio.routes.js';
+import agendasRoutes from './modules/agendas/agendas.routes.js';
 
 import { authGuard } from './middleware/authGuard.js';
 import { accountActive } from './middleware/accountActive.js';
@@ -84,6 +85,7 @@ app.get('/info', (req, res) => {
             'admin/registrations': '/api/v1/admin/registrations',
             drive: '/api/v1/drive',
             portfolio: '/api/v1/portfolio',
+            agendas: '/api/v1/agendas',
         }
     });
 });
@@ -115,6 +117,7 @@ app.use('/api/v1/notifications', authGuard, accountActive, profileComplete, noti
 app.use('/api/v1/upload', authGuard, accountActive, uploadRoutes);
 app.use('/api/v1/search', authGuard, accountActive, profileComplete, searchRoutes);
 app.use('/api/v1/staff-alat', authGuard, accountActive, profileComplete, staffAlatRoutes);
+app.use('/api/v1/agendas', authGuard, accountActive, profileComplete, agendasRoutes);
 app.use('/api/v1/drive', driveRoutes);
 app.use('/api/v1/portfolio', portfolioRoutes);
 
