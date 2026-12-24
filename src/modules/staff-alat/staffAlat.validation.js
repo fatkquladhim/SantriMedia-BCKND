@@ -38,8 +38,8 @@ export const createSewaValidation = [
         .bail().custom(hargaHarusNolUntukPeminjaman),
     body('status').optional().isIn(SEWA_STATUS).withMessage('Status pembayaran tidak valid'),
     body('status_pengembalian').optional().isIn(RETURN_STATUS).withMessage('Status pengembalian tidak valid'),
-    body('catatan').optional().isString(),
-    body('jaminan').optional().isString(),
+    body('catatan').optional({ nullable: true }).isString(),
+    body('jaminan').optional({ nullable: true }).isString(),
     body('items').isArray({ min: 1 }).withMessage('Minimal satu alat harus dipilih'),
     body('items.*.alat_id').isUUID().withMessage('alat_id harus UUID'),
     body('items.*.jumlah').isInt({ min: 1 }).withMessage('Jumlah item harus angka >= 1'),
@@ -58,8 +58,8 @@ export const updateSewaValidation = [
         .bail().custom(hargaHarusNolUntukPeminjaman),
     body('status').optional().isIn(SEWA_STATUS).withMessage('Status pembayaran tidak valid'),
     body('status_pengembalian').optional().isIn(RETURN_STATUS).withMessage('Status pengembalian tidak valid'),
-    body('catatan').optional().isString(),
-    body('jaminan').optional().isString(),
+    body('catatan').optional({ nullable: true }).isString(),
+    body('jaminan').optional({ nullable: true }).isString(),
     body('items').optional().isArray({ min: 1 }).withMessage('Minimal satu alat harus dipilih'),
     body('items.*.alat_id').isUUID().withMessage('alat_id harus UUID'),
     body('items.*.jumlah').isInt({ min: 1 }).withMessage('Jumlah item harus angka >= 1'),
@@ -130,7 +130,7 @@ export const kasAdjustValidation = [
 export const sewaPaymentValidation = [
     param('id').isUUID().withMessage('ID transaksi tidak valid'),
     body('amount').isInt({ gt: 0 }).withMessage('Nilai pembayaran harus angka > 0'),
-    body('keterangan').optional().trim().isLength({ min: 3 }).withMessage('Keterangan minimal 3 karakter'),
+    body('keterangan').optional({ values: 'falsy' }).trim().isLength({ min: 3 }).withMessage('Keterangan minimal 3 karakter'),
 ];
 
 export const listSewaValidation = [
