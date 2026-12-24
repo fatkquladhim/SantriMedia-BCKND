@@ -43,12 +43,14 @@ export class StaffAlatService {
     }
 
     async updateProfil(updateData, userId) {
-        // uang_alat diturunkan dari ledger; tidak boleh ditulis lewat endpoint profil.
-        const { uang_alat, ...rest } = updateData;
-        if (uang_alat !== undefined) {
-            logger.warn({ userId, discarded: uang_alat }, 'updateProfil: uang_alat diabaikan (saldo datang dari ledger)');
+        // uang_alat diturunkan dari ledger; hanya izinkan field profil yang di-whitelist.
+        if (updateData?.uang_alat !== undefined) {
+            logger.warn({ userId, discarded: updateData.uang_alat }, 'updateProfil: uang_alat diabaikan (saldo datang dari ledger)');
         }
-        const payload = { ...rest, updated_by: userId, updated_at: new Date().toISOString() };
+        const payload = { updated_by: userId, updated_at: new Date().toISOString() };
+        for (const key of ['nama_staff', 'sejak', 'logo_url']) {
+            if (updateData?.[key] !== undefined) payload[key] = updateData[key];
+        }
         const { data, error } = await supabaseAdmin
             .from('staff_alat_profil')
             .update(payload)
@@ -149,9 +151,13 @@ export class StaffAlatService {
     }
 
     async updateHargaSewa(id, updateData) {
+        const payload = { updated_at: new Date().toISOString() };
+        for (const key of ['alat_id', 'nama_alat', 'kategori', 'jumlah', 'harga']) {
+            if (updateData?.[key] !== undefined) payload[key] = updateData[key];
+        }
         const { data, error } = await supabaseAdmin
             .from('harga_sewa_alat')
-            .update({ ...updateData, updated_at: new Date().toISOString() })
+            .update(payload)
             .eq('id', id)
             .select()
             .single();
@@ -466,60 +472,103 @@ export class StaffAlatService {
         }
     }
 
-    /** Scan semua transaksi aktif, kirim notifikasi untuk yang overdue/besok. */
+    /** Scan semua transaksi aktif, kirim notifikasi secara bulk (bebas N+1) untuk yang overdue/besok. */
     async scanDeadlinesAndNotify() {
         const { data: sewaList, error } = await supabaseAdmin
             .from('sewa_alat')
-            .select('*')
-            .neq('status_pengembalian', 'Sudah Mengembalikan');
+            .select('id, nama_penyewa, jenis, tanggal_pengembalian, status, status_pengembalian')
+            .neq('status_pengembalian', 'Sudah Mengembalikan')
+            .limit(500);
         if (error) throw error;
 
-        let notified = 0;
-        for (const sewa of sewaList || []) {
-            const daysLeft = daysBetween(todayStr(), sewa.tanggal_pengembalian);
-            if (daysLeft <= 1) {
-                await this.notifyDeadlineForSewa(sewa);
-                notified += 1;
+        const dueItems = (sewaList || [])
+            .map((sewa) => ({ sewa, daysLeft: daysBetween(todayStr(), sewa.tanggal_pengembalian) }))
+            .filter(({ daysLeft }) => daysLeft <= 1);
+        if (dueItems.length === 0) return 0;
+
+        const { data: staffUsers } = await supabaseAdmin
+            .from('user_permissions')
+            .select('user_id')
+            .eq('permission', 'staf_alat');
+        const userIds = [...new Set((staffUsers || []).map((s) => s.user_id))];
+        if (userIds.length === 0) return 0;
+
+        const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+        const { data: recent } = await supabaseAdmin
+            .from('notifications')
+            .select('user_id, title, message')
+            .in('user_id', userIds)
+            .gte('created_at', since24h);
+        const dedupSet = new Set((recent || []).map((n) => `${n.user_id}|${n.title}|${n.message}`));
+
+        const nowIso = new Date().toISOString();
+        const rowsToInsert = [];
+        for (const { sewa, daysLeft } of dueItems) {
+            const isOverdue = daysLeft < 0 || sewa.status === 'Terlambat';
+            const title = isOverdue
+                ? '⏰ Sewa Alat Terlambat Dikembalikan'
+                : '📦 Deadline Pengembalian Alat Mendekat';
+            const message = `${sewa.nama_penyewa} - ${sewa.jenis === 'Peminjaman' ? 'peminjaman' : 'sewa'} harus dikembalikan ${isOverdue ? `${Math.abs(daysLeft)} hari yang lalu (${sewa.tanggal_pengembalian})` : `besok/hari ini (${sewa.tanggal_pengembalian})`}.`;
+            for (const userId of userIds) {
+                const key = `${userId}|${title}|${message}`;
+                if (dedupSet.has(key)) continue;
+                dedupSet.add(key);
+                rowsToInsert.push({
+                    user_id: userId,
+                    title,
+                    message,
+                    type: isOverdue ? 'error' : 'warning',
+                    link: '/dashboard/admin/staff-alat?tab=sewa',
+                    is_read: false,
+                    created_at: nowIso,
+                });
             }
         }
-        logger.info({ notified }, 'Staff alat: deadline scan completed');
-        return notified;
+
+        if (rowsToInsert.length > 0) {
+            await supabaseAdmin.from('notifications').insert(rowsToInsert);
+        }
+        logger.info({ notified: dueItems.length, inserted: rowsToInsert.length }, 'Staff alat: deadline scan completed');
+        return dueItems.length;
     }
 
-    /** Auto-update status Terlambat untuk transaksi lewat deadline.
-     *  Hanya 'Belum Lunas' yang diubah: 'Lunas' adalah status pembayaran, dan
-     *  'Terlambat' di enum yang sama dipakai UI sebagai flag bayar-lambat.
-     *  Menimpa transaksi yang sudah lunas akan menghapus informasi itu. */
+    /** Auto-update status Terlambat untuk transaksi lewat deadline dalam 1 bulk update. */
     async markOverdueTransactions() {
         const { data: sewaList, error } = await supabaseAdmin
             .from('sewa_alat')
             .select('id, tanggal_pengembalian, status')
             .eq('status', 'Belum Lunas')
-            .neq('status_pengembalian', 'Sudah Mengembalikan');
+            .neq('status_pengembalian', 'Sudah Mengembalikan')
+            .limit(500);
         if (error) throw error;
 
-        let updated = 0;
-        for (const sewa of sewaList || []) {
-            const daysLeft = daysBetween(todayStr(), sewa.tanggal_pengembalian);
-            if (daysLeft < 0 && sewa.status !== 'Terlambat') {
-                await supabaseAdmin
-                    .from('sewa_alat')
-                    .update({ status: 'Terlambat', updated_at: new Date().toISOString() })
-                    .eq('id', sewa.id);
-                updated += 1;
-            }
+        const overdueIds = (sewaList || [])
+            .filter((sewa) => daysBetween(todayStr(), sewa.tanggal_pengembalian) < 0 && sewa.status !== 'Terlambat')
+            .map((sewa) => sewa.id);
+
+        if (overdueIds.length > 0) {
+            const { error: updErr } = await supabaseAdmin
+                .from('sewa_alat')
+                .update({ status: 'Terlambat', updated_at: new Date().toISOString() })
+                .in('id', overdueIds);
+            if (updErr) throw updErr;
+            logger.info({ updated: overdueIds.length }, 'Staff alat: overdue transactions marked as Terlambat');
         }
-        if (updated > 0) logger.info({ updated }, 'Staff alat: overdue transactions marked as Terlambat');
-        return updated;
+        return overdueIds.length;
     }
 
     /** Statistik untuk dashboard staff alat. */
     async getDashboardStats() {
         const [{ data: alat }, { data: sewa }, profil] = await Promise.all([
-            supabaseAdmin.from('inventaris_alat').select('id, nama, gambar, kategori, kondisi, jumlah, jumlah_tersedia, is_available, is_enabled'),
+            supabaseAdmin
+                .from('inventaris_alat')
+                .select('id, nama, gambar, kategori, kondisi, jumlah, jumlah_tersedia, is_available, is_enabled')
+                .limit(500),
             supabaseAdmin
                 .from('sewa_alat')
-                .select('*, items:sewa_alat_items(*, alat:alat_id(id, nama, gambar, kategori, kondisi, jumlah))'),
+                .select('*, items:sewa_alat_items(*, alat:alat_id(id, nama, gambar, kategori, kondisi, jumlah))')
+                .order('created_at', { ascending: false })
+                .limit(500),
             this.getProfil(),
         ]);
         return { alat: alat || [], sewa: sewa || [], uangAlat: Number(profil.uang_alat) || 0 };

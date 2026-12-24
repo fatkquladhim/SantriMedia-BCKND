@@ -28,33 +28,116 @@ export function extractGoogleDriveFileId(rawUrl) {
     return null;
 }
 
+function maskClientId(clientId) {
+    const clean = String(clientId || '').trim();
+    if (!clean) return null;
+    if (clean.length <= 14) return `${clean.slice(0, 4)}...${clean.slice(-4)}`;
+    return `${clean.slice(0, 8)}...${clean.slice(-10)}`;
+}
+
 export class DriveService {
-    isConfigured() {
-        return Boolean(
-            env.googleDrive?.clientId &&
-            env.googleDrive?.clientSecret &&
-            env.googleDrive?.redirectUri
+    hasServerConfig() {
+        return Boolean(env.googleDrive?.clientId && env.googleDrive?.clientSecret);
+    }
+
+    getRedirectUri(fallbackCallbackUrl = '') {
+        return (env.googleDrive?.redirectUri || fallbackCallbackUrl || '').trim();
+    }
+
+    /**
+     * Resolusi kredensial OAuth untuk user tertentu:
+     * prioritas 1 -> kredensial Google Cloud Console pribadi user (BYO OAuth),
+     * prioritas 2 -> kredensial default server (jika dikonfigurasi admin).
+     */
+    async _resolveOAuthConfig(userId, fallbackCallbackUrl = '') {
+        const redirectUri = this.getRedirectUri(fallbackCallbackUrl);
+        if (userId) {
+            const { data: conn, error } = await supabaseAdmin
+                .from('user_drive_connections')
+                .select('custom_client_id, custom_client_secret_enc')
+                .eq('user_id', userId)
+                .maybeSingle();
+            if (error) throw error;
+
+            if (conn?.custom_client_id && conn?.custom_client_secret_enc) {
+                if (!redirectUri) {
+                    throw new AppError('Redirect URI callback Google Drive belum tersedia di server.', 503);
+                }
+                return {
+                    clientId: conn.custom_client_id,
+                    clientSecret: decryptSecret(conn.custom_client_secret_enc),
+                    redirectUri,
+                    source: 'user',
+                };
+            }
+        }
+
+        if (this.hasServerConfig() && redirectUri) {
+            return {
+                clientId: env.googleDrive.clientId,
+                clientSecret: env.googleDrive.clientSecret,
+                redirectUri,
+                source: 'server',
+            };
+        }
+
+        throw new AppError(
+            'Kredensial Google Cloud OAuth belum diisi. Masukkan Client ID dan Client Secret milik Anda di halaman Profil, atau tempel link Google Drive langsung.',
+            400
         );
     }
 
-    _assertConfigured() {
-        if (!this.isConfigured()) {
-            throw new AppError(
-                'Integrasi Google Drive OAuth belum dikonfigurasi di server (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET / GOOGLE_REDIRECT_URI). Anda tetap dapat menempelkan link Google Drive langsung.',
-                503
-            );
+    async saveUserConfig(userId, { clientId, clientSecret }) {
+        const cleanId = String(clientId || '').trim();
+        const cleanSecret = String(clientSecret || '').trim();
+
+        if (!cleanId || cleanId.length < 10 || !cleanId.includes('.apps.googleusercontent.com')) {
+            throw new AppError('Format Google Client ID tidak valid (harus berakhiran .apps.googleusercontent.com).', 400);
         }
+        if (!cleanSecret || cleanSecret.length < 8) {
+            throw new AppError('Google Client Secret wajib diisi.', 400);
+        }
+
+        const { error } = await supabaseAdmin
+            .from('user_drive_connections')
+            .upsert({
+                user_id: userId,
+                custom_client_id: cleanId,
+                custom_client_secret_enc: encryptSecret(cleanSecret),
+                // Reset token lama karena Client ID/Secret berubah.
+                access_token_enc: null,
+                refresh_token_enc: null,
+                token_expires_at: null,
+                google_email: null,
+                updated_at: new Date().toISOString(),
+            }, { onConflict: 'user_id' });
+
+        if (error) throw error;
+        logger.info({ userId }, 'Saved custom user Google Drive OAuth config');
+        return {
+            has_custom_config: true,
+            custom_client_id_masked: maskClientId(cleanId),
+        };
     }
 
-    buildAuthUrl(userId, returnTo = '/dashboard/profile') {
-        this._assertConfigured();
+    async clearUserConfig(userId) {
+        const { error } = await supabaseAdmin
+            .from('user_drive_connections')
+            .delete()
+            .eq('user_id', userId);
+        if (error) throw error;
+        return true;
+    }
+
+    async buildAuthUrl(userId, returnTo = '/dashboard/profile', fallbackCallbackUrl = '') {
+        const cfg = await this._resolveOAuthConfig(userId, fallbackCallbackUrl);
         const safeReturnTo = typeof returnTo === 'string' && returnTo.startsWith('/') && !returnTo.startsWith('//')
             ? returnTo
             : '/dashboard/profile';
-        const state = signOAuthState({ userId, returnTo: safeReturnTo });
+        const state = signOAuthState({ userId, returnTo: safeReturnTo, redirectUri: cfg.redirectUri });
         const params = new URLSearchParams({
-            client_id: env.googleDrive.clientId,
-            redirect_uri: env.googleDrive.redirectUri,
+            client_id: cfg.clientId,
+            redirect_uri: cfg.redirectUri,
             response_type: 'code',
             scope: DRIVE_SCOPES,
             access_type: 'offline',
@@ -65,21 +148,22 @@ export class DriveService {
         return `${GOOGLE_AUTH_URL}?${params.toString()}`;
     }
 
-    async handleCallback(code, stateParam) {
-        this._assertConfigured();
+    async handleCallback(code, stateParam, fallbackCallbackUrl = '') {
         if (!code) throw new AppError('Kode otorisasi Google tidak ditemukan.', 400);
-        const { userId, returnTo } = verifyOAuthState(stateParam);
+        const { userId, returnTo, redirectUri: stateRedirectUri } = verifyOAuthState(stateParam);
+        const cfg = await this._resolveOAuthConfig(userId, stateRedirectUri || fallbackCallbackUrl);
 
         const tokenRes = await fetch(GOOGLE_TOKEN_URL, {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: new URLSearchParams({
                 code: String(code),
-                client_id: env.googleDrive.clientId,
-                client_secret: env.googleDrive.clientSecret,
-                redirect_uri: env.googleDrive.redirectUri,
+                client_id: cfg.clientId,
+                client_secret: cfg.clientSecret,
+                redirect_uri: stateRedirectUri || cfg.redirectUri,
                 grant_type: 'authorization_code',
             }),
+            signal: AbortSignal.timeout(15000),
         });
         const tokenData = await tokenRes.json().catch(() => ({}));
         if (!tokenRes.ok || !tokenData.access_token) {
@@ -88,6 +172,7 @@ export class DriveService {
 
         const profileRes = await fetch(GOOGLE_USERINFO_URL, {
             headers: { Authorization: `Bearer ${tokenData.access_token}` },
+            signal: AbortSignal.timeout(10000),
         });
         const profileData = await profileRes.json().catch(() => ({}));
         const googleEmail = String(profileData.email || 'Akun Google Terhubung');
@@ -98,7 +183,7 @@ export class DriveService {
 
         const { data: existing } = await supabaseAdmin
             .from('user_drive_connections')
-            .select('refresh_token_enc')
+            .select('refresh_token_enc, custom_client_id, custom_client_secret_enc')
             .eq('user_id', userId)
             .maybeSingle();
 
@@ -115,31 +200,64 @@ export class DriveService {
                 refresh_token_enc: refreshEnc,
                 token_expires_at: expiresAt,
                 scope: tokenData.scope || DRIVE_SCOPES,
+                custom_client_id: existing?.custom_client_id || null,
+                custom_client_secret_enc: existing?.custom_client_secret_enc || null,
+                connected_at: new Date().toISOString(),
                 updated_at: new Date().toISOString(),
-            });
+            }, { onConflict: 'user_id' });
         if (error) throw error;
 
-        logger.info({ userId, googleEmail }, 'Google Drive connected');
+        logger.info({ userId, googleEmail, source: cfg.source }, 'Google Drive connected');
         return { userId, googleEmail, returnTo: returnTo || '/dashboard/profile' };
     }
 
-    async getStatus(userId) {
-        const configured = this.isConfigured();
+    async getStatus(userId, fallbackCallbackUrl = '') {
+        const hasServer = this.hasServerConfig();
+        const redirectUri = this.getRedirectUri(fallbackCallbackUrl);
         const { data, error } = await supabaseAdmin
             .from('user_drive_connections')
-            .select('google_email, connected_at')
+            .select('google_email, connected_at, access_token_enc, custom_client_id, custom_client_secret_enc')
             .eq('user_id', userId)
             .maybeSingle();
         if (error) throw error;
+
+        const hasCustom = Boolean(data?.custom_client_id && data?.custom_client_secret_enc);
+        const isConnected = Boolean(data?.access_token_enc);
         return {
-            configured,
-            connected: Boolean(data),
-            google_email: data?.google_email || null,
-            connected_at: data?.connected_at || null,
+            configured: hasCustom || hasServer,
+            has_server_config: hasServer,
+            has_custom_config: hasCustom,
+            custom_client_id_masked: maskClientId(data?.custom_client_id),
+            redirect_uri: redirectUri || null,
+            connected: isConnected,
+            google_email: isConnected ? (data?.google_email || null) : null,
+            connected_at: isConnected ? (data?.connected_at || null) : null,
         };
     }
 
     async disconnect(userId) {
+        const { data: existing } = await supabaseAdmin
+            .from('user_drive_connections')
+            .select('custom_client_id, custom_client_secret_enc')
+            .eq('user_id', userId)
+            .maybeSingle();
+
+        // Jika user menyimpan Client ID/Secret sendiri, putuskan sesi OAuth saja tanpa menghapus kredensial pribadinya.
+        if (existing?.custom_client_id && existing?.custom_client_secret_enc) {
+            const { error } = await supabaseAdmin
+                .from('user_drive_connections')
+                .update({
+                    google_email: null,
+                    access_token_enc: null,
+                    refresh_token_enc: null,
+                    token_expires_at: null,
+                    updated_at: new Date().toISOString(),
+                })
+                .eq('user_id', userId);
+            if (error) throw error;
+            return true;
+        }
+
         const { error } = await supabaseAdmin
             .from('user_drive_connections')
             .delete()
@@ -149,14 +267,15 @@ export class DriveService {
     }
 
     async _getValidAccessToken(userId) {
-        this._assertConfigured();
         const { data: conn, error } = await supabaseAdmin
             .from('user_drive_connections')
             .select('*')
             .eq('user_id', userId)
             .maybeSingle();
         if (error) throw error;
-        if (!conn) throw new AppError('Akun Google Drive Anda belum terhubung. Hubungkan terlebih dahulu di halaman Profil.', 400);
+        if (!conn || !conn.access_token_enc) {
+            throw new AppError('Akun Google Drive Anda belum terhubung. Hubungkan terlebih dahulu di halaman Profil.', 400);
+        }
 
         const expiresMs = conn.token_expires_at ? Date.parse(conn.token_expires_at) : 0;
         const needsRefresh = !expiresMs || Date.now() > expiresMs - 60_000;
@@ -164,6 +283,7 @@ export class DriveService {
             return decryptSecret(conn.access_token_enc);
         }
 
+        const cfg = await this._resolveOAuthConfig(userId);
         const refreshToken = decryptSecret(conn.refresh_token_enc);
         if (!refreshToken) {
             throw new AppError('Sesi Google Drive habis; silakan hubungkan ulang di halaman Profil.', 401);
@@ -173,11 +293,12 @@ export class DriveService {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: new URLSearchParams({
-                client_id: env.googleDrive.clientId,
-                client_secret: env.googleDrive.clientSecret,
+                client_id: cfg.clientId,
+                client_secret: cfg.clientSecret,
                 refresh_token: refreshToken,
                 grant_type: 'refresh_token',
             }),
+            signal: AbortSignal.timeout(15000),
         });
         const refreshData = await refreshRes.json().catch(() => ({}));
         if (!refreshRes.ok || !refreshData.access_token) {
@@ -251,7 +372,7 @@ export class DriveService {
      * hasil tugas terpilih. Tidak pernah mengubah izin folder atau file pribadi lain.
      */
     async shareFilePublicly(userId, fileId) {
-        if (!userId || !fileId || !this.isConfigured()) return false;
+        if (!userId || !fileId) return false;
         try {
             const accessToken = await this._getValidAccessToken(userId);
             const res = await fetch(`${GOOGLE_DRIVE_API}/files/${encodeURIComponent(fileId)}/permissions`, {

@@ -306,7 +306,8 @@ export const createComment = async (req, res, next) => {
             task,
             author: req.user,
             body: req.body.body,
-            commentType: req.body.comment_type || 'comment',
+            // Cegah pemalsuan lencana sistem (approval/revision/submission) lewat chat manual.
+            commentType: 'comment',
             attachmentUrl: req.body.attachment_url || null,
             attachmentStoragePath: sanitizeRevisionPath(task.id, req.body.attachment_storage_path),
             attachmentName: req.body.attachment_name || null,

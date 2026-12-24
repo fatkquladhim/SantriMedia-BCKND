@@ -27,7 +27,8 @@ export const revokePermission = async (req, res, next) => {
         await rbacService.revokePermission(
             req.params.userId,
             req.body.permission,
-            req.body.target_id
+            req.body.target_id,
+            req.user.id
         );
         return ApiResponse.success(res, null, 'Permission berhasil dicabut');
     } catch (err) { next(err); }
@@ -35,7 +36,7 @@ export const revokePermission = async (req, res, next) => {
 
 export const setBaseRole = async (req, res, next) => {
     try {
-        const data = await rbacService.setBaseRole(req.params.userId, req.body.role);
+        const data = await rbacService.setBaseRole(req.params.userId, req.body.role, req.user.id);
         return ApiResponse.success(res, data, 'Base role berhasil diubah');
     } catch (err) { next(err); }
 };

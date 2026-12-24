@@ -40,12 +40,12 @@ export const updateTaskValidation = [
 export const updateStatusValidation = [
     body('status').isIn(TASK_STATUSES).withMessage(`Status harus: ${TASK_STATUSES.join(', ')}`),
     body('revision_note').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 2000 }).withMessage('Catatan revisi maksimal 2000 karakter'),
-    body('revision_image_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true }).withMessage('URL gambar revisi tidak valid'),
+    body('revision_image_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['http', 'https'] }).withMessage('URL gambar revisi tidak valid'),
     body('revision_storage_path').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 300 }),
 ];
 
 export const submitEvidenceValidation = [
-    body('evidence_url').isURL({ require_protocol: true }).withMessage('Link Google Drive atau tautan hasil tugas wajib diisi dan valid'),
+    body('evidence_url').isURL({ require_protocol: true, protocols: ['http', 'https'] }).withMessage('Link Google Drive atau tautan hasil tugas wajib diisi dan valid'),
     body('evidence_file_id').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 200 }),
     body('evidence_mime_type').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 200 }),
     body('evidence_name').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 300 }),
@@ -56,8 +56,8 @@ export const submitEvidenceValidation = [
 
 export const createTaskCommentValidation = [
     body('body').trim().notEmpty().withMessage('Komentar tidak boleh kosong').isLength({ max: 2000 }).withMessage('Komentar maksimal 2000 karakter'),
-    body('comment_type').optional().isIn(['comment', 'revision', 'submission', 'approval']).withMessage('Tipe komentar tidak valid'),
-    body('attachment_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true }).withMessage('URL lampiran tidak valid'),
+    body('comment_type').optional().isIn(['comment']).withMessage('Tipe komentar tidak valid'),
+    body('attachment_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['http', 'https'] }).withMessage('URL lampiran tidak valid'),
     body('attachment_storage_path').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 300 }),
     body('attachment_name').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 200 }),
 ];

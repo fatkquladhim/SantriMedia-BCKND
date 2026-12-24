@@ -1,9 +1,17 @@
 import { UsersService } from './users.service.js';
 import { ApiResponse } from '../../shared/apiResponse.js';
+import { ForbiddenError } from '../../shared/errors.js';
 import { parsePagination } from '../../shared/pagination.js';
 import { invalidateUserCache } from '../../middleware/authGuard.js';
 
 const usersService = new UsersService();
+
+function getScopedDivisionId(user) {
+    const permTarget = (user?.permissions || []).find(
+        (p) => p.permission === 'ketua_divisi' && p.target_id
+    )?.target_id;
+    return permTarget || user?.divisi_id || null;
+}
 
 export const list = async (req, res, next) => {
     try {
@@ -16,10 +24,11 @@ export const list = async (req, res, next) => {
         // (rute ini sudah membatasi pimpinan) hanya boleh melihat divisinya sendiri.
         const isSdm = req.user.dynamic_permissions?.some(p => p === 'sdm');
         if (req.user.base_role !== 'admin' && !isSdm) {
-            if (!req.user.divisi_id) {
+            const scopedDiv = getScopedDivisionId(req.user);
+            if (!scopedDiv) {
                 return ApiResponse.paginated(res, [], { page, limit, total: 0 });
             }
-            divisi_id = req.user.divisi_id;
+            divisi_id = scopedDiv;
         }
 
         const { data, total } = await usersService.list({ page, limit, offset, search, role, divisiId: divisi_id, status });
@@ -39,7 +48,8 @@ export const getById = async (req, res, next) => {
         const data = await usersService.getById(req.params.id);
         const isSdm = req.user.dynamic_permissions?.some(p => p === 'sdm');
         if (req.user.base_role !== 'admin' && !isSdm) {
-            if (!req.user.divisi_id || data.divisi_id !== req.user.divisi_id) {
+            const scopedDiv = getScopedDivisionId(req.user);
+            if (!scopedDiv || data.divisi_id !== scopedDiv) {
                 return res.status(403).json({
                     success: false,
                     message: 'Akses ditolak. Ketua divisi hanya dapat melihat anggota divisinya sendiri.',
@@ -110,10 +120,19 @@ export const updateMe = async (req, res, next) => {
     try {
         const { full_name, bio, avatar_url, divisi_id, alamat, no_hp } = req.body;
 
+        // Cegah user non-admin memindahkan divisinya sendiri setelah onboarding selesai (mencegah eskalasi lintas divisi).
+        const canChangeDivisi = req.user.base_role === 'admin' || !req.user.is_profile_complete;
+        if (!canChangeDivisi && divisi_id !== undefined && String(divisi_id || '') !== String(req.user.divisi_id || '')) {
+            throw new ForbiddenError('Perubahan divisi hanya dapat dilakukan oleh Admin.');
+        }
+        const effectiveDivisiId = canChangeDivisi
+            ? (divisi_id === undefined ? req.user.divisi_id : (divisi_id || null))
+            : req.user.divisi_id;
+
         // Admin selalu dianggap lengkap; anggota dianggap lengkap bila keempat field wajib terisi.
         const merged = {
             full_name: full_name ?? req.user.full_name,
-            divisi_id: divisi_id ?? req.user.divisi_id,
+            divisi_id: effectiveDivisiId,
             no_hp: no_hp ?? req.user.no_hp,
             alamat: alamat ?? req.user.alamat,
         };
@@ -123,7 +142,7 @@ export const updateMe = async (req, res, next) => {
             full_name: full_name === undefined ? undefined : (full_name || null),
             bio: bio === undefined ? undefined : (bio || null),
             avatar_url: avatar_url === undefined ? undefined : (avatar_url || null),
-            divisi_id: divisi_id === undefined ? undefined : (divisi_id || null),
+            divisi_id: canChangeDivisi && divisi_id !== undefined ? (divisi_id || null) : undefined,
             alamat: alamat === undefined ? undefined : (alamat || null),
             no_hp: no_hp === undefined ? undefined : (no_hp || null),
             is_profile_complete: isProfileComplete,

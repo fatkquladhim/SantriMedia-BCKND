@@ -1,5 +1,6 @@
 import { supabaseAdmin } from '../../config/supabase.js';
 import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
+import { hasTaskDivisionPermission } from '../tasks/taskAccess.js';
 
 function scoreCandidate(text, q) {
     if (!text) return 0;
@@ -44,9 +45,14 @@ export class SearchService {
             .limit(8);
 
         if (user.base_role !== 'admin') {
-            tasksQuery = user.divisi_id
-                ? tasksQuery.eq('divisi_id', user.divisi_id)
-                : tasksQuery.eq('assigned_to', user.id);
+            const isKetua = user.divisi_id && hasTaskDivisionPermission(user, user.divisi_id);
+            if (isKetua) {
+                tasksQuery = tasksQuery.eq('divisi_id', user.divisi_id);
+            } else if (user.divisi_id) {
+                tasksQuery = tasksQuery.or(`assigned_to.eq.${user.id},and(assigned_to.is.null,status.eq.todo,divisi_id.eq.${user.divisi_id})`);
+            } else {
+                tasksQuery = tasksQuery.eq('assigned_to', user.id);
+            }
         }
 
         const divisionsPromise = supabaseAdmin

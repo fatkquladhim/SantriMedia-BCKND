@@ -1,4 +1,4 @@
-import { supabaseAdmin } from '../../config/supabase.js';
+import { supabaseAdmin, createAnonClient } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
 import { auditAuth, auditData } from '../../shared/audit.js';
 import { ConflictError, UnauthorizedError, ValidationError } from '../../shared/errors.js';
@@ -77,7 +77,9 @@ export class AuthService {
      * middleware accountActive.
      */
     async login({ email, password, metadata }) {
-        const { data, error } = await supabaseAdmin.auth.signInWithPassword({
+        // Pakai ephemeral anon client agar singleton supabaseAdmin tidak pernah tertimpa JWT user.
+        const authClient = createAnonClient();
+        const { data, error } = await authClient.auth.signInWithPassword({
             email,
             password,
         });
@@ -121,7 +123,7 @@ export class AuthService {
             .select(`
                 id, email, full_name, base_role, status, email_verified,
                 is_profile_complete, nomor_induk, rejection_reason, status_reason,
-                total_poin, avatar_url, bio, alamat, no_hp,
+                total_poin, avatar_url, bio, alamat, no_hp, last_seen_at,
                 divisi_id, divisi:divisi_id ( id, nama )
             `)
             .eq('id', userId)
@@ -148,7 +150,7 @@ export class AuthService {
     async completeProfile(userId, { full_name, divisi_id, no_hp, alamat }) {
         const { data: current, error: currentError } = await supabaseAdmin
             .from('profiles')
-            .select('base_role, status')
+            .select('base_role, status, is_profile_complete, divisi_id')
             .eq('id', userId)
             .single();
 
@@ -160,11 +162,16 @@ export class AuthService {
             throw new UnauthorizedError('Akun belum disetujui admin.');
         }
 
+        // Kunci divisi setelah onboarding selesai agar user non-admin tidak bisa pindah divisi sendiri.
+        const resolvedDivisiId = current.base_role === 'admin' || !current.is_profile_complete
+            ? (divisi_id || null)
+            : (current.divisi_id || null);
+
         const { data, error } = await supabaseAdmin
             .from('profiles')
             .update({
                 full_name,
-                divisi_id: divisi_id || null,
+                divisi_id: resolvedDivisiId,
                 no_hp: no_hp || null,
                 alamat: alamat || null,
                 is_profile_complete: true,
@@ -205,4 +212,28 @@ export class AuthService {
 
         return { divisi };
     }
+
+    async recordHeartbeat(userId) {
+        const now = Date.now();
+        const lastWrite = heartbeatMemory.get(userId) || 0;
+        if (now - lastWrite < HEARTBEAT_MIN_INTERVAL_MS) {
+            return { throttled: true, last_seen_at: new Date(lastWrite).toISOString() };
+        }
+        if (heartbeatMemory.size > 2000) heartbeatMemory.clear();
+        const iso = new Date(now).toISOString();
+        heartbeatMemory.set(userId, now);
+
+        const { error } = await supabaseAdmin
+            .from('profiles')
+            .update({ last_seen_at: iso })
+            .eq('id', userId);
+        if (error) {
+            heartbeatMemory.delete(userId);
+            throw error;
+        }
+        return { throttled: false, last_seen_at: iso };
+    }
 }
+
+const HEARTBEAT_MIN_INTERVAL_MS = 150 * 1000;
+const heartbeatMemory = new Map();

@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import { sanitizePostgrestFilter } from './sanitize.js';
 import { shouldFallbackToAuthApi } from './jwtVerify.js';
 import { supabaseAdmin } from '../config/supabase.js';
-import { getById } from '../modules/users/users.controller.js';
+import { getById, updateMe } from '../modules/users/users.controller.js';
 import { upsert as upsertGrade } from '../modules/grading/grading.controller.js';
 import { GradingAssistantService } from '../modules/ai-agent/gradingAssistant.service.js';
+import { validateAiBaseUrl } from '../config/openrouter.js';
 import { remove as removeTask, updateStatus as updateTaskStatus, submitEvidence as submitTaskEvidence } from '../modules/tasks/tasks.controller.js';
 import { TasksService } from '../modules/tasks/tasks.service.js';
+import { DriveService } from '../modules/drive/drive.service.js';
 import { NotificationService } from '../modules/notifications/notifications.service.js';
 import { create as createAgenda, update as updateAgenda, remove as removeAgenda } from '../modules/agendas/agendas.controller.js';
 import { UsersService } from '../modules/users/users.service.js';
@@ -475,4 +477,39 @@ test('AgendasController blocks ketua_divisi from mutating global or other-divisi
     } finally {
         supabaseAdmin.from = originalFrom;
     }
+});
+
+
+test('UsersController.updateMe blocks self-service divisi_id change after onboarding', async () => {
+    let errCaught = null;
+    await updateMe(
+        {
+            body: { divisi_id: 'div-b' },
+            user: {
+                id: 'u1',
+                base_role: 'user',
+                is_profile_complete: true,
+                divisi_id: 'div-a',
+                full_name: 'Santri',
+                no_hp: '08123456789',
+                alamat: 'Asrama',
+            },
+        },
+        { status: () => ({ json: () => {} }) },
+        (err) => { errCaught = err; }
+    );
+    assert.ok(errCaught instanceof ForbiddenError);
+});
+
+test('validateAiBaseUrl blocks IPv4-mapped IPv6 hex SSRF addresses', () => {
+    assert.throws(() => validateAiBaseUrl('https://[::ffff:127.0.0.1]/v1', 'production'));
+    assert.throws(() => validateAiBaseUrl('https://[::ffff:169.254.169.254]/latest', 'production'));
+    assert.throws(() => validateAiBaseUrl('https://[fe90::1]/v1', 'production'));
+    assert.equal(validateAiBaseUrl('https://openrouter.ai/api/v1/chat/completions', 'production'), 'https://openrouter.ai/api/v1');
+});
+
+test('DriveService.saveUserConfig validates Google Client ID format and rejects malformed secrets', async () => {
+    const svc = new DriveService();
+    await assert.rejects(() => svc.saveUserConfig('u1', { clientId: 'invalid-id', clientSecret: 'GOCSPX-12345678' }));
+    await assert.rejects(() => svc.saveUserConfig('u1', { clientId: '1234567890.apps.googleusercontent.com', clientSecret: 'short' }));
 });

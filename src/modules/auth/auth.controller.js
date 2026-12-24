@@ -46,3 +46,10 @@ export const getOnboardingData = async (req, res, next) => {
         return ApiResponse.success(res, await authService.getOnboardingData());
     } catch (err) { next(err); }
 };
+
+export const heartbeat = async (req, res, next) => {
+    try {
+        const data = await authService.recordHeartbeat(req.user.id);
+        return ApiResponse.success(res, data);
+    } catch (err) { next(err); }
+};

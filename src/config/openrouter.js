@@ -6,13 +6,24 @@ import { logger } from '../shared/logger.js';
 
 const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 const NON_CHAT_MODEL_PATTERN = /(decision|embed|whisper|tts|dall-e|moderation|rerank)/i;
+const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+function decodeIpv4MappedHex(tail) {
+    // WHATWG URL mengonversi ::ffff:127.0.0.1 menjadi ::ffff:7f00:1 (dua blok hex 16-bit).
+    const parts = tail.split(':');
+    if (parts.length !== 2) return null;
+    const hi = parseInt(parts[0], 16);
+    const lo = parseInt(parts[1], 16);
+    if (Number.isNaN(hi) || Number.isNaN(lo) || hi < 0 || hi > 0xffff || lo < 0 || lo > 0xffff) return null;
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
 
 function isPrivateOrLocalIp(host) {
     const clean = host.replace(/^\[|\]$/g, '').toLowerCase();
     const ipVersion = net.isIP(clean);
     if (ipVersion === 4) {
         const [a, b] = clean.split('.').map(Number);
-        if (a === 0 || a === 10 || a === 127) return true;
+        if (a === 0 || a === 10 || a === 127 || a >= 224) return true;
         if (a === 169 && b === 254) return true;
         if (a === 172 && b >= 16 && b <= 31) return true;
         if (a === 192 && b === 168) return true;
@@ -20,15 +31,38 @@ function isPrivateOrLocalIp(host) {
         return false;
     }
     if (ipVersion === 6) {
-        if (clean === '::1' || clean === '::' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80')) {
+        if (
+            clean === '::1'
+            || clean === '::'
+            || clean.startsWith('fc')
+            || clean.startsWith('fd')
+            || /^fe[89ab]/.test(clean)
+            || clean.startsWith('64:ff9b:')
+            || clean.startsWith('ff')
+        ) {
             return true;
         }
         if (clean.startsWith('::ffff:')) {
-            return isPrivateOrLocalIp(clean.slice(7));
+            const tail = clean.slice(7);
+            if (isPrivateOrLocalIp(tail)) return true;
+            const decodedIpv4 = decodeIpv4MappedHex(tail);
+            return decodedIpv4 ? isPrivateOrLocalIp(decodedIpv4) : true;
         }
         return false;
     }
     return false;
+}
+
+async function readJsonWithCap(response, maxBytes = MAX_AI_RESPONSE_BYTES) {
+    const contentLength = Number(response.headers?.get?.('content-length') || 0);
+    if (contentLength > maxBytes) {
+        throw new AppError('Respons endpoint AI terlalu besar.', 502);
+    }
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+        throw new AppError('Respons endpoint AI terlalu besar.', 502);
+    }
+    return text ? JSON.parse(text) : {};
 }
 
 /**
@@ -144,7 +178,7 @@ export async function listAiModels(aiConfig = {}) {
         );
     }
 
-    const payload = await response.json();
+    const payload = await readJsonWithCap(response);
     const rawList = Array.isArray(payload?.data) ? payload.data : [];
 
     return rawList
@@ -203,7 +237,7 @@ export async function chatCompletion(messages, options = {}) {
             );
         }
 
-        const data = await response.json();
+        const data = await readJsonWithCap(response);
         return data.choices?.[0]?.message?.content || '';
     } catch (error) {
         logger.error({ message: error?.message, baseUrl, model }, 'AI BYOK chat completion failed');

@@ -13,3 +13,12 @@ export const supabase = createClient(
     env.supabase.url,
     env.supabase.anonKey
 );
+
+/** Fresh ephemeral anon client for user credential sign-in so singletons are never session-poisoned. */
+export function createAnonClient() {
+    return createClient(
+        env.supabase.url,
+        env.supabase.anonKey,
+        { auth: { autoRefreshToken: false, persistSession: false } }
+    );
+}

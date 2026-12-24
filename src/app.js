@@ -42,7 +42,7 @@ const corsOptions = {
         if (allowedOrigins.includes(origin)) {
             callback(null, true);
         } else {
-            callback(new Error(`CORS blocked: ${origin} not in allowlist`));
+            callback(null, false);
         }
     },
     credentials: true,

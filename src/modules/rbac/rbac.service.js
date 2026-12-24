@@ -2,6 +2,7 @@ import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
 import { NotificationService } from '../notifications/notifications.service.js';
 import { auditRbac } from '../../shared/audit.js';
+import { invalidateUserCache } from '../../middleware/authGuard.js';
 
 const notificationService = new NotificationService();
 
@@ -80,6 +81,7 @@ export class RbacService {
             .single();
 
         if (error) throw error;
+        invalidateUserCache(userId);
 
         // Audit log
         await auditRbac.grant_permission(grantedBy, 'admin', userId, permission, targetId);
@@ -115,6 +117,7 @@ export class RbacService {
 
         const { error } = await query;
         if (error) throw error;
+        invalidateUserCache(userId);
 
         // Audit log
         await auditRbac.revoke_permission(revokedBy, 'admin', userId, permission, targetId);
@@ -139,6 +142,7 @@ export class RbacService {
             .select()
             .single();
         if (error) throw error;
+        invalidateUserCache(userId);
 
         // Audit log
         await auditRbac.change_role(changedBy, 'admin', userId, oldRole, role);

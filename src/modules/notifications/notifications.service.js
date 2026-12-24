@@ -54,14 +54,14 @@ export class NotificationService {
     }
 
     async markAllAsRead(userId) {
-        const { data, error } = await supabaseAdmin
+        const { error } = await supabaseAdmin
             .from('notifications')
             .update({ is_read: true })
             .eq('user_id', userId)
-            .select();
+            .eq('is_read', false);
 
         if (error) throw error;
-        return data;
+        return true;
     }
 
     async deleteOne(id, userId) {

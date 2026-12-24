@@ -52,8 +52,8 @@ export async function recordAudit(event) {
     auditBuffer.push(enrichedEvent);
     scheduleFlush();
 
-    // Immediate flush for critical events
-    if (event.severity === 'critical') {
+    // Flush segera pada event kritikal atau saat berjalan di Vercel Serverless agar log tidak hilang saat fungsi membeku.
+    if (event.severity === 'critical' || Boolean(process.env.VERCEL)) {
         await flushAuditBuffer();
     }
 }

@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { supabaseAdmin } from '../../config/supabase.js';
 import { ApiResponse } from '../../shared/apiResponse.js';
+import { canViewTask } from '../tasks/taskAccess.js';
 
 const verifiedBuckets = new Set();
 
@@ -202,6 +203,17 @@ export const uploadRevisionImage = async (req, res, next) => {
         const taskId = String(req.body?.task_id || '').trim();
         if (!UUID_REGEX.test(taskId)) {
             return res.status(400).json({ success: false, message: 'task_id wajib berupa UUID yang valid' });
+        }
+
+        // Cegah IDOR: pastikan tugas ada dan pengguna berhak mengakses tugas tersebut.
+        const { data: task, error: taskError } = await supabaseAdmin
+            .from('tasks')
+            .select('id, assigned_to, created_by, divisi_id')
+            .eq('id', taskId)
+            .maybeSingle();
+        if (taskError) throw taskError;
+        if (!task || !canViewTask(req.user, task)) {
+            return res.status(403).json({ success: false, message: 'Anda tidak memiliki akses untuk mengunggah lampiran ke tugas ini.' });
         }
 
         const file = req.file;

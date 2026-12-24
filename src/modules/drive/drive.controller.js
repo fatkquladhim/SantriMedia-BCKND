@@ -8,16 +8,44 @@ function getFrontendOrigin() {
     return env.frontendOrigins?.[0] || 'http://localhost:3000';
 }
 
+function getCallbackUrlFromRequest(req) {
+    const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
+    const host = req.headers['x-forwarded-host'] || req.get('host') || '';
+    if (!host) return '';
+    return `${String(proto).split(',')[0].trim()}://${String(host).split(',')[0].trim()}/api/v1/drive/callback`;
+}
+
 export const getStatus = async (req, res, next) => {
     try {
-        const data = await driveService.getStatus(req.user.id);
+        const data = await driveService.getStatus(req.user.id, getCallbackUrlFromRequest(req));
         return ApiResponse.success(res, data);
+    } catch (err) { next(err); }
+};
+
+export const saveConfig = async (req, res, next) => {
+    try {
+        const data = await driveService.saveUserConfig(req.user.id, {
+            clientId: req.body.client_id,
+            clientSecret: req.body.client_secret,
+        });
+        return ApiResponse.success(res, data, 'Konfigurasi Google Cloud OAuth Anda berhasil disimpan');
+    } catch (err) { next(err); }
+};
+
+export const clearConfig = async (req, res, next) => {
+    try {
+        await driveService.clearUserConfig(req.user.id);
+        return ApiResponse.success(res, null, 'Konfigurasi Google Cloud OAuth pribadi telah dihapus');
     } catch (err) { next(err); }
 };
 
 export const getAuthUrl = async (req, res, next) => {
     try {
-        const url = driveService.buildAuthUrl(req.user.id, req.query.return_to);
+        const url = await driveService.buildAuthUrl(
+            req.user.id,
+            req.query.return_to,
+            getCallbackUrlFromRequest(req)
+        );
         return ApiResponse.success(res, { url });
     } catch (err) { next(err); }
 };
@@ -29,7 +57,7 @@ export const callback = async (req, res) => {
         return res.redirect(`${frontendOrigin}/dashboard/profile?drive=error&reason=${encodeURIComponent(String(error))}`);
     }
     try {
-        const result = await driveService.handleCallback(code, state);
+        const result = await driveService.handleCallback(code, state, getCallbackUrlFromRequest(req));
         const safePath = result.returnTo.startsWith('/') ? result.returnTo : '/dashboard/profile';
         const sep = safePath.includes('?') ? '&' : '?';
         return res.redirect(`${frontendOrigin}${safePath}${sep}drive=connected`);

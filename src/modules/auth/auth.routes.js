@@ -21,5 +21,6 @@ router.get('/onboarding-data', authGuard, accountActive, AuthController.getOnboa
 
 router.post('/complete-profile',
     authGuard, accountActive, validate(completeProfileValidation), AuthController.completeProfile);
+router.post('/heartbeat', authGuard, accountActive, AuthController.heartbeat);
 
 export default router;

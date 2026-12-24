@@ -3,13 +3,20 @@ import { ForbiddenError } from '../../shared/errors.js';
 
 const agendasService = new AgendasService();
 
+function getKetuaDivisionId(user) {
+    const permTarget = (user?.permissions || []).find(
+        (p) => p.permission === 'ketua_divisi' && p.target_id
+    )?.target_id;
+    return permTarget || user?.divisi_id || null;
+}
+
 export const list = async (req, res, next) => {
     try {
         const isAdmin = req.user.base_role === 'admin';
         const result = await agendasService.list({
             from: req.query.from,
             to: req.query.to,
-            divisiId: req.user.divisi_id || null,
+            divisiId: getKetuaDivisionId(req.user),
             isAdmin,
         });
         res.json({ success: true, data: result.data, pagination: { total: result.total } });
@@ -24,14 +31,15 @@ export const create = async (req, res, next) => {
         let targetDivisiId = req.body.divisi_id || null;
 
         if (!isAdmin) {
-            if (!req.user.divisi_id) {
+            const scopedDiv = getKetuaDivisionId(req.user);
+            if (!scopedDiv) {
                 throw new ForbiddenError('Anda belum tergabung di divisi mana pun untuk membuat agenda.');
             }
-            if (targetDivisiId && targetDivisiId !== req.user.divisi_id) {
+            if (targetDivisiId && targetDivisiId !== scopedDiv) {
                 throw new ForbiddenError('Ketua divisi hanya dapat membuat agenda untuk divisinya sendiri.');
             }
             // Ketua divisi selalu membuat agenda khusus divisinya (bukan global pesantren).
-            targetDivisiId = req.user.divisi_id;
+            targetDivisiId = scopedDiv;
         }
 
         const agenda = await agendasService.create(
@@ -60,14 +68,15 @@ export const update = async (req, res, next) => {
         const existing = await agendasService.getById(req.params.id);
 
         if (!isAdmin) {
-            if (!existing.divisi_id || existing.divisi_id !== req.user.divisi_id) {
+            const scopedDiv = getKetuaDivisionId(req.user);
+            if (!existing.divisi_id || existing.divisi_id !== scopedDiv) {
                 throw new ForbiddenError('Anda hanya dapat mengubah agenda milik divisi Anda sendiri.');
             }
         }
 
         const nextDivisiId = isAdmin
             ? (req.body.divisi_id !== undefined ? req.body.divisi_id : undefined)
-            : req.user.divisi_id;
+            : getKetuaDivisionId(req.user);
 
         const updated = await agendasService.update(req.params.id, {
             judul: req.body.judul,
@@ -91,7 +100,8 @@ export const remove = async (req, res, next) => {
         const existing = await agendasService.getById(req.params.id);
 
         if (!isAdmin) {
-            if (!existing.divisi_id || existing.divisi_id !== req.user.divisi_id) {
+            const scopedDiv = getKetuaDivisionId(req.user);
+            if (!existing.divisi_id || existing.divisi_id !== scopedDiv) {
                 throw new ForbiddenError('Anda hanya dapat menghapus agenda milik divisi Anda sendiri.');
             }
         }

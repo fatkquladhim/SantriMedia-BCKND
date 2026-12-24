@@ -37,10 +37,14 @@ export class InventarisService {
     }
 
     async createAlat(alatData) {
-        const data = mapAvailabilityWrite(alatData);
+        const mapped = mapAvailabilityWrite(alatData);
+        const data = {};
+        for (const key of ALAT_UPDATE_FIELDS) {
+            if (mapped[key] !== undefined) data[key] = mapped[key];
+        }
         await this.assertKategori(data.kategori);
         // Stok tersedia awal = total jumlah, bukan default DB (1), agar tidak under-report stok.
-        if (data.jumlah !== undefined && data.jumlah_tersedia === undefined) {
+        if (data.jumlah !== undefined) {
             data.jumlah_tersedia = Number(data.jumlah);
         }
         const { data: created, error } = await supabaseAdmin.from('inventaris_alat')
