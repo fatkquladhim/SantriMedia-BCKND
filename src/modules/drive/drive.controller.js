@@ -9,6 +9,12 @@ function getFrontendOrigin() {
 }
 
 function getCallbackUrlFromRequest(req) {
+    // Prioritaskan origin frontend utama (/api/v1/drive/callback di-rewrite Next.js ke backend)
+    // agar Redirect URI yang ditempel user di Google Cloud Console selalu stabil & seragam.
+    const frontendOrigin = env.frontendOrigins?.[0]?.replace(/\/+$/, '');
+    if (frontendOrigin && /^https?:\/\//i.test(frontendOrigin)) {
+        return `${frontendOrigin}/api/v1/drive/callback`;
+    }
     const proto = req.headers['x-forwarded-proto'] || req.protocol || 'https';
     const host = req.headers['x-forwarded-host'] || req.get('host') || '';
     if (!host) return '';
