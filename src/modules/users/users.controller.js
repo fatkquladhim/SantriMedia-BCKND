@@ -118,7 +118,7 @@ export const updateStatus = async (req, res, next) => {
 
 export const updateMe = async (req, res, next) => {
     try {
-        const { full_name, bio, avatar_url, divisi_id, alamat, no_hp } = req.body;
+        const { full_name, bio, avatar_url, divisi_id, alamat, no_hp, has_seen_tour } = req.body;
 
         // Cegah user non-admin memindahkan divisinya sendiri setelah onboarding selesai (mencegah eskalasi lintas divisi).
         const canChangeDivisi = req.user.base_role === 'admin' || !req.user.is_profile_complete;
@@ -145,6 +145,7 @@ export const updateMe = async (req, res, next) => {
             divisi_id: canChangeDivisi && divisi_id !== undefined ? (divisi_id || null) : undefined,
             alamat: alamat === undefined ? undefined : (alamat || null),
             no_hp: no_hp === undefined ? undefined : (no_hp || null),
+            has_seen_tour: typeof has_seen_tour === 'boolean' ? has_seen_tour : undefined,
             is_profile_complete: isProfileComplete,
         });
         invalidateUserCache(req.user.id);

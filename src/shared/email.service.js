@@ -1,4 +1,4 @@
-import { supabase } from '../config/supabase.js';
+import { createAnonClient } from '../config/supabase.js';
 import { env } from '../config/environment.js';
 import { logger } from './logger.js';
 
@@ -16,8 +16,9 @@ import { logger } from './logger.js';
  */
 export async function sendApprovalMagicLink(email) {
     const redirectTo = env.authCallbackUrl;
+    const authClient = createAnonClient();
 
-    const { error } = await supabase.auth.signInWithOtp({
+    const { error } = await authClient.auth.signInWithOtp({
         email,
         options: { emailRedirectTo: redirectTo },
     });

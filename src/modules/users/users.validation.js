@@ -12,6 +12,7 @@ export const updateUserValidation = [
         .optional({ nullable: true })
         .matches(/^(\+62|62|0)?[0-9]{8,13}$/)
         .withMessage('Format nomor HP tidak valid (contoh: 08123456789)'),
+    body('has_seen_tour').optional().isBoolean().withMessage('has_seen_tour harus boolean'),
 ];
 
 export const createUserValidation = [

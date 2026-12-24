@@ -122,7 +122,7 @@ export class AuthService {
             .from('profiles')
             .select(`
                 id, email, full_name, base_role, status, email_verified,
-                is_profile_complete, nomor_induk, rejection_reason, status_reason,
+                is_profile_complete, has_seen_tour, nomor_induk, rejection_reason, status_reason,
                 total_poin, avatar_url, bio, alamat, no_hp, last_seen_at,
                 divisi_id, divisi:divisi_id ( id, nama )
             `)
