@@ -31,7 +31,7 @@ export class AgendasService {
             }
         }
 
-        const { data, count, error } = await query.order('mulai_at', { ascending: true });
+        const { data, count, error } = await query.order('mulai_at', { ascending: true }).limit(200);
         if (error) throw error;
         return { data: data || [], total: count || 0 };
     }

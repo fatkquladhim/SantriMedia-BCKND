@@ -193,30 +193,31 @@ export class InventarisService {
             throw new ConflictError(`Alat "${alat.nama}" sedang tidak tersedia untuk dipinjam.`);
         }
 
-        const ditahan = await this.heldUnits(alat_id);
+        const [ditahan, pendingRes, aktifRes] = await Promise.all([
+            this.heldUnits(alat_id),
+            supabaseAdmin
+                .from('peminjaman_alat')
+                .select('id')
+                .eq('user_id', user_id)
+                .eq('alat_id', alat_id)
+                .eq('status', 'pending')
+                .maybeSingle(),
+            supabaseAdmin
+                .from('peminjaman_alat')
+                .select('id', { count: 'exact', head: true })
+                .eq('user_id', user_id)
+                .in('status', [...PINJAM_ACTIVE_STATUSES]),
+        ]);
+
         if (Number(alat.jumlah) - ditahan < 1) {
             throw new ConflictError(`Semua unit ${alat.nama} sedang ditahan (${ditahan} dari ${alat.jumlah}). Ajukan lagi setelah alat kembali.`);
         }
-
-        const { data: pendingLama, error: pendingError } = await supabaseAdmin
-            .from('peminjaman_alat')
-            .select('id')
-            .eq('user_id', user_id)
-            .eq('alat_id', alat_id)
-            .eq('status', 'pending')
-            .maybeSingle();
-        if (pendingError) throw pendingError;
-        if (pendingLama) {
+        if (pendingRes.error) throw pendingRes.error;
+        if (pendingRes.data) {
             throw new ConflictError('Pengajuan alat ini sudah ada dan belum diproses staff.');
         }
-
-        const { count: aktif, error: aktifError } = await supabaseAdmin
-            .from('peminjaman_alat')
-            .select('id', { count: 'exact', head: true })
-            .eq('user_id', user_id)
-            .in('status', [...PINJAM_ACTIVE_STATUSES]);
-        if (aktifError) throw aktifError;
-        if ((aktif || 0) >= MAX_AKTIF_PINJAMAN_PER_USER) {
+        if (aktifRes.error) throw aktifRes.error;
+        if ((aktifRes.count || 0) >= MAX_AKTIF_PINJAMAN_PER_USER) {
             throw new ConflictError(`Kuota ${MAX_AKTIF_PINJAMAN_PER_USER} peminjaman aktif sudah terpakai. Kembalikan alat dulu sebelum mengajukan lagi.`);
         }
 
@@ -226,23 +227,23 @@ export class InventarisService {
             .single();
         if (error) throw error;
 
-        // Notify Staff
+        // Notify Staff secara bulk (bebas N+1)
         try {
-            // Find staff users (logic simplified: send to admin/staff users)
-            // For now, we rely on the client-side list, but ideally, we find the exact staff
-            // For MVP, we can notify 'admins' or just log it. 
-            // Better: We notify all users with 'staf_alat' permission.
             const { data: staffMembers } = await supabaseAdmin.from('user_permissions').select('user_id').eq('permission', 'staf_alat');
-            if (staffMembers) {
-                for (const staff of staffMembers) {
-                    await notificationService.create({
-                        userId: staff.user_id,
+            const staffIds = [...new Set((staffMembers || []).map((s) => s.user_id))];
+            if (staffIds.length > 0) {
+                const nowIso = new Date().toISOString();
+                await supabaseAdmin.from('notifications').insert(
+                    staffIds.map((staffId) => ({
+                        user_id: staffId,
                         title: 'Permohonan Pinjam Alat 🛠️',
                         message: `Ada permohonan baru untuk: ${data.alat.nama}. Mohon cek gudang.`,
                         type: 'info',
-                        link: '/dashboard/admin/inventaris'
-                    });
-                }
+                        link: '/dashboard/admin/inventaris',
+                        is_read: false,
+                        created_at: nowIso,
+                    }))
+                );
             }
         } catch (notifErr) {
             logger.error({ notifErr }, 'Failed to notify staff about borrow request');

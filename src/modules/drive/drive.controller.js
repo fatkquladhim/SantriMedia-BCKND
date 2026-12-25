@@ -68,7 +68,11 @@ export const callback = async (req, res) => {
         const sep = safePath.includes('?') ? '&' : '?';
         return res.redirect(`${frontendOrigin}${safePath}${sep}drive=connected`);
     } catch (err) {
-        return res.redirect(`${frontendOrigin}/dashboard/profile?drive=error&reason=${encodeURIComponent(err.message || 'oauth_failed')}`);
+        const msg = String(err?.message || '').toLowerCase();
+        const reason = msg.includes('kedaluwarsa') ? 'state_expired'
+            : msg.includes('tanda tangan') || msg.includes('state') ? 'invalid_state'
+            : 'oauth_failed';
+        return res.redirect(`${frontendOrigin}/dashboard/profile?drive=error&reason=${reason}`);
     }
 };
 

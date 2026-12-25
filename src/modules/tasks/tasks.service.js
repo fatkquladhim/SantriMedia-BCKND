@@ -3,6 +3,7 @@ import { logger } from '../../shared/logger.js';
 import { NotificationService } from '../../modules/notifications/notifications.service.js';
 import { DriveService, extractGoogleDriveFileId } from '../drive/drive.service.js';
 import { AppError, ConflictError, NotFoundError } from '../../shared/errors.js';
+import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
 
 const notificationService = new NotificationService();
 const driveService = new DriveService();
@@ -23,7 +24,10 @@ export class TasksService {
             }
         }
         if (assignedTo) query = query.eq('assigned_to', assignedTo);
-        if (search) query = query.ilike('judul', `%${search}%`);
+        if (search) {
+            const safeSearch = sanitizePostgrestFilter(search);
+            if (safeSearch) query = query.ilike('judul', `%${safeSearch}%`);
+        }
         if (scheduled === 'upcoming') query = query.gt('scheduled_at', new Date().toISOString());
         if (calendarFrom && calendarTo) {
             const fromMs = Date.parse(String(calendarFrom));
@@ -64,7 +68,10 @@ export class TasksService {
         if (divisiId) query = query.eq('divisi_id', divisiId);
         if (evidenceType) query = query.eq('evidence_type', evidenceType);
         if (socialMediaStatus) query = query.eq('social_media_status', socialMediaStatus);
-        if (search) query = query.ilike('judul', `%${search}%`);
+        if (search) {
+            const safeSearch = sanitizePostgrestFilter(search);
+            if (safeSearch) query = query.ilike('judul', `%${safeSearch}%`);
+        }
 
         const { data, count, error } = await query
             .order('completed_at', { ascending: false, nullsFirst: false })

@@ -4,6 +4,7 @@ import { NotFoundError, ConflictError, ValidationError } from '../../shared/erro
 import { sendApprovalMagicLink } from '../../shared/email.service.js';
 import { invalidateUserCache } from '../../middleware/authGuard.js';
 import { auditAdmin } from '../../shared/audit.js';
+import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
 import { UsersService } from '../users/users.service.js';
 
 const usersService = new UsersService();
@@ -26,7 +27,8 @@ export class RegistrationsService {
         if (status) query = query.eq('status', status);
         if (emailVerified !== undefined) query = query.eq('email_verified', emailVerified);
         if (search) {
-            query = query.ilike('email', `%${search}%`);
+            const safeSearch = sanitizePostgrestFilter(search);
+            if (safeSearch) query = query.ilike('email', `%${safeSearch}%`);
         }
 
         const { data, count, error } = await query

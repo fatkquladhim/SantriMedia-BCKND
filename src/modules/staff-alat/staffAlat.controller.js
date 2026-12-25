@@ -124,10 +124,14 @@ export const deleteHargaSewa = async (req, res, next) => {
 
 export const importHargaSewa = async (req, res, next) => {
     try {
-        if (!req.file) {
-            return res.status(400).json({ success: false, message: 'File Excel wajib diunggah' });
+        const items = req.body?.items;
+        if (!Array.isArray(items) || items.length === 0) {
+            return res.status(400).json({ success: false, message: 'Daftar tarif (items) wajib diisi' });
         }
-        const result = await staffAlatService.importHargaSewa(req.body.items || []);
+        if (items.length > 500) {
+            return res.status(400).json({ success: false, message: 'Maksimal 500 baris tarif per impor' });
+        }
+        const result = await staffAlatService.importHargaSewa(items);
         return ApiResponse.success(res, result, `Import selesai: ${result.imported.length} berhasil, ${result.failed} gagal`);
     } catch (err) { next(err); }
 };

@@ -19,9 +19,7 @@ export const getByUser = async (req, res, next) => {
 
 export const getMyGrade = async (req, res, next) => {
     try { 
-        // Hanya mengembalikan history dari user yang login dan is_published=true
-        const grades = await gradingService.getByUser(req.user.id, req.query.periode);
-        const publishedGrades = grades.filter(g => g.is_published === true);
+        const publishedGrades = await gradingService.getByUser(req.user.id, req.query.periode, { onlyPublished: true });
         return ApiResponse.success(res, publishedGrades); 
     }
     catch (err) { next(err); }

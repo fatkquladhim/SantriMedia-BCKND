@@ -40,12 +40,12 @@ export const updateTaskValidation = [
 export const updateStatusValidation = [
     body('status').isIn(TASK_STATUSES).withMessage(`Status harus: ${TASK_STATUSES.join(', ')}`),
     body('revision_note').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 2000 }).withMessage('Catatan revisi maksimal 2000 karakter'),
-    body('revision_image_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['http', 'https'] }).withMessage('URL gambar revisi tidak valid'),
+    body('revision_image_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['https'] }).withMessage('URL gambar revisi harus HTTPS yang valid'),
     body('revision_storage_path').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 300 }),
 ];
 
 export const submitEvidenceValidation = [
-    body('evidence_url').isURL({ require_protocol: true, protocols: ['http', 'https'] }).withMessage('Link Google Drive atau tautan hasil tugas wajib diisi dan valid'),
+    body('evidence_url').isURL({ require_protocol: true, protocols: ['https'] }).withMessage('Link Google Drive atau tautan hasil tugas harus HTTPS yang valid'),
     body('evidence_file_id').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 200 }),
     body('evidence_mime_type').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 200 }),
     body('evidence_name').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 300 }),
@@ -57,14 +57,14 @@ export const submitEvidenceValidation = [
 export const createTaskCommentValidation = [
     body('body').trim().notEmpty().withMessage('Komentar tidak boleh kosong').isLength({ max: 2000 }).withMessage('Komentar maksimal 2000 karakter'),
     body('comment_type').optional().isIn(['comment']).withMessage('Tipe komentar tidak valid'),
-    body('attachment_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['http', 'https'] }).withMessage('URL lampiran tidak valid'),
+    body('attachment_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['https'] }).withMessage('URL lampiran harus HTTPS yang valid'),
     body('attachment_storage_path').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 300 }),
     body('attachment_name').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 200 }),
 ];
 
 export const updateSocialMediaValidation = [
     body('social_media_status').isIn(SOCIAL_MEDIA_STATUSES).withMessage(`Status publikasi harus: ${SOCIAL_MEDIA_STATUSES.join(', ')}`),
-    body('social_media_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['http', 'https'] }).withMessage('Link postingan sosmed harus URL http/https yang valid'),
+    body('social_media_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['https'] }).withMessage('Link postingan sosmed harus URL HTTPS yang valid'),
     body('social_media_platform').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 120 }).withMessage('Nama platform maksimal 120 karakter'),
     body('social_media_scheduled_at').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Jadwal tayang harus format ISO 8601'),
 ];

@@ -1,4 +1,3 @@
-import ExcelJS from 'exceljs';
 import Papa from 'papaparse';
 import { AppError } from '../../shared/errors.js';
 
@@ -30,6 +29,7 @@ export async function readInventorySpreadsheet(fileBuffer, fileName) {
         }
         rawRows = parsed.data;
     } else if (extension === 'xlsx') {
+        const { default: ExcelJS } = await import('exceljs');
         const workbook = new ExcelJS.Workbook();
         await workbook.xlsx.load(fileBuffer);
         const sheet = workbook.worksheets[0];

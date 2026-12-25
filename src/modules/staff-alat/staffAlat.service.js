@@ -3,6 +3,7 @@ import { logger } from '../../shared/logger.js';
 import { NotificationService } from '../notifications/notifications.service.js';
 import { NotFoundError } from '../../shared/errors.js';
 import { unwrapRpc } from '../../shared/rpcError.js';
+import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
 
 const notificationService = new NotificationService();
 
@@ -207,7 +208,10 @@ export class StaffAlatService {
         if (status) query = query.eq('status', status);
         if (statusPengembalian) query = query.eq('status_pengembalian', statusPengembalian);
         if (jenis) query = query.eq('jenis', jenis);
-        if (search) query = query.ilike('nama_penyewa', `%${search}%`);
+        if (search) {
+            const safeSearch = sanitizePostgrestFilter(search);
+            if (safeSearch) query = query.ilike('nama_penyewa', `%${safeSearch}%`);
+        }
         const { data, count, error } = await query
             .order('tanggal_penyewaan', { ascending: false })
             .range(offset, offset + limit - 1);
@@ -249,6 +253,35 @@ export class StaffAlatService {
 
         const alatMap = new Map((alatList || []).map((a) => [a.id, a]));
 
+        // Batch-fetch semua tarif relevan sekali jalan (bebas N+1 query per item).
+        const priceByAlatId = new Map();
+        const priceByNama = new Map();
+        if (jenis === 'Penyewaan' && alatList && alatList.length > 0) {
+            const namaList = [...new Set(alatList.map((a) => a.nama).filter(Boolean))];
+            const [byIdRes, byNamaRes] = await Promise.all([
+                supabaseAdmin
+                    .from('harga_sewa_alat')
+                    .select('alat_id, nama_alat, harga')
+                    .in('alat_id', alatIds)
+                    .eq('kategori', kategori),
+                namaList.length > 0
+                    ? supabaseAdmin
+                        .from('harga_sewa_alat')
+                        .select('alat_id, nama_alat, harga')
+                        .in('nama_alat', namaList)
+                        .eq('kategori', kategori)
+                    : Promise.resolve({ data: [], error: null }),
+            ]);
+            if (byIdRes.error) throw byIdRes.error;
+            if (byNamaRes.error) throw byNamaRes.error;
+            for (const row of byIdRes.data || []) {
+                if (row.alat_id && !priceByAlatId.has(row.alat_id)) priceByAlatId.set(row.alat_id, row);
+            }
+            for (const row of byNamaRes.data || []) {
+                if (row.nama_alat && !priceByNama.has(row.nama_alat)) priceByNama.set(row.nama_alat, row);
+            }
+        }
+
         const resolved = [];
         let total = 0;
         for (const item of items) {
@@ -257,7 +290,7 @@ export class StaffAlatService {
 
             let unitPrice = 0;
             if (jenis === 'Penyewaan') {
-                const price = await this.findPrice(alat, kategori);
+                const price = priceByAlatId.get(alat.id) || priceByNama.get(alat.nama) || null;
                 if (!price) {
                     logger.warn({ alatId: item.alat_id, alat: alat?.nama, kategori }, 'Sewa: tidak ada tarif cocok, harga dianggap 0');
                 }
@@ -587,32 +620,31 @@ export class StaffAlatService {
     // Import tarif (Excel): batch upsert
 
     async importHargaSewa(items) {
-        const imported = [];
+        const validRows = [];
         const errors = [];
         for (let i = 0; i < items.length; i++) {
             const item = items[i];
             const rowNum = i + 2;
-            try {
-                const nama = String(item.nama_alat || item.nama || '').trim();
-                if (!nama) {
-                    errors.push({ row: rowNum, error: 'Nama alat wajib diisi' });
-                    continue;
-                }
-                const kategori = item.kategori === 'Paket Santri' ? 'Paket Santri' : 'Umum';
-                const jumlah = Math.max(1, Number(item.jumlah) || 1);
-                const harga = Math.max(0, Number(item.harga) || 0);
-
-                const { data, error } = await supabaseAdmin
-                    .from('harga_sewa_alat')
-                    .insert({ nama_alat: nama, kategori, jumlah, harga })
-                    .select()
-                    .single();
-                if (error) throw error;
-                imported.push(data);
-            } catch (err) {
-                errors.push({ row: rowNum, error: err.message || 'Gagal insert' });
+            const nama = String(item.nama_alat || item.nama || '').trim();
+            if (!nama) {
+                errors.push({ row: rowNum, error: 'Nama alat wajib diisi' });
+                continue;
             }
+            const kategori = item.kategori === 'Paket Santri' ? 'Paket Santri' : 'Umum';
+            const jumlah = Math.max(1, Number(item.jumlah) || 1);
+            const harga = Math.max(0, Number(item.harga) || 0);
+            validRows.push({ nama_alat: nama, kategori, jumlah, harga });
         }
-        return { imported, failed: errors.length, errors };
+
+        if (validRows.length === 0) {
+            return { imported: [], failed: errors.length, errors };
+        }
+
+        const { data, error } = await supabaseAdmin
+            .from('harga_sewa_alat')
+            .insert(validRows)
+            .select();
+        if (error) throw error;
+        return { imported: data || [], failed: errors.length, errors };
     }
 }

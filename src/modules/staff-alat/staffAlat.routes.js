@@ -1,5 +1,4 @@
 import { Router } from 'express';
-import multer from 'multer';
 import * as C from './staffAlat.controller.js';
 import { permissionGuard } from '../../middleware/permissionGuard.js';
 import { validate } from '../../middleware/validator.js';
@@ -19,7 +18,6 @@ import {
 } from './staffAlat.validation.js';
 
 const router = Router();
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024 } });
 
 router.use(permissionGuard('staf_alat'));
 
@@ -37,7 +35,7 @@ router.get('/harga-sewa', validate(listSewaValidation), C.listHargaSewa);
 router.post('/harga-sewa', validate(createHargaValidation), C.createHargaSewa);
 router.put('/harga-sewa/:id', validate(updateHargaValidation), C.updateHargaSewa);
 router.delete('/harga-sewa/:id', validate(sewaIdParamValidation), C.deleteHargaSewa);
-router.post('/harga-sewa/import', upload.single('file'), C.importHargaSewa);
+router.post('/harga-sewa/import', C.importHargaSewa);
 
 // Sewa / Peminjaman
 router.get('/sewa', validate(listSewaValidation), C.listSewa);

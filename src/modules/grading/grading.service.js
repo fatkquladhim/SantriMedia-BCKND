@@ -12,10 +12,11 @@ export class GradingService {
         return { data, total: count };
     }
 
-    async getByUser(userId, periode) {
+    async getByUser(userId, periode, { onlyPublished = false } = {}) {
         let query = supabaseAdmin.from('grade_history').select('*').eq('user_id', userId);
         if (periode) query = query.eq('periode', periode);
-        const { data, error } = await query.order('periode', { ascending: false });
+        if (onlyPublished) query = query.eq('is_published', true);
+        const { data, error } = await query.order('periode', { ascending: false }).limit(100);
         if (error) throw error;
         return data;
     }

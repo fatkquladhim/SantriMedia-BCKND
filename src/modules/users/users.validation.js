@@ -7,7 +7,7 @@ export const updateUserValidation = [
     body('divisi_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('Divisi ID harus UUID'),
     body('alamat').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 500 }).withMessage('Alamat maksimal 500 karakter'),
     body('bio').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 1000 }).withMessage('Bio maksimal 1000 karakter'),
-    body('avatar_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['http', 'https'] }).withMessage('URL avatar harus berupa link http/https yang valid'),
+    body('avatar_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['https'] }).withMessage('URL avatar harus berupa link HTTPS yang valid'),
     body('no_hp')
         .optional({ nullable: true })
         .matches(/^(\+62|62|0)?[0-9]{8,13}$/)

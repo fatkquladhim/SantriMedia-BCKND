@@ -60,13 +60,16 @@ app.use(helmet({
     crossOriginEmbedderPolicy: false,
 }));
 app.use(cors(corsOptions));
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '256kb' }));
 app.use(apiLimiter);
 
 app.get('/', (req, res) => {
     res.send('<h1>Halo, Selamat Datang di API ERP PESANTREN</h1>');
 });
 app.get('/info', (req, res) => {
+    if (env.nodeEnv === 'production') {
+        return res.status(404).json({ success: false, message: 'Not found' });
+    }
     res.json({
         list_routes: {
             auth: '/api/v1/auth',
@@ -91,6 +94,9 @@ app.get('/info', (req, res) => {
 });
 
 app.get('/api/health', (req, res) => {
+    if (env.nodeEnv === 'production') {
+        return res.json({ status: 'ok', timestamp: new Date().toISOString() });
+    }
     res.json({
         status: 'ok',
         service: 'erp-pesantren-backend',

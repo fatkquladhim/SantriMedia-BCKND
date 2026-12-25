@@ -1,5 +1,4 @@
 // src/jobs/scheduler.js
-import cron from 'node-cron';
 import { logger } from '../shared/logger.js';
 import { StaffAlatService } from '../modules/staff-alat/staffAlat.service.js';
 import { InventarisService } from '../modules/inventaris/inventaris.service.js';
@@ -62,12 +61,13 @@ export async function runDeadlineScan() {
  * Initialize all background job schedules.
  * Call this from server.js if you want to enable cron jobs.
  */
-export function initScheduler() {
-    // Staff alat: notifikasi deadline sewa — setiap hari 07:00
+export async function initScheduler() {
+    const { default: cron } = await import('node-cron');
+    // Staff alat: notifikasi deadline sewa - setiap hari 07:00
     cron.schedule('0 7 * * *', async () => {
         logger.info('Running staff-alat deadline scan...');
         await runDeadlineScan();
     });
 
-    logger.info('📅 Background job scheduler initialized');
+    logger.info('Background job scheduler initialized');
 }

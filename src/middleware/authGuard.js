@@ -59,15 +59,15 @@ export const authGuard = async (req, res, next) => {
             return next();
         }
 
-        // Proyeksi HARUS memuat seluruh kolom yang dipakai di bawah,
-        // termasuk kolom yang akan ditambahkan ke req.user.
+        // Ambil profil + permission sekaligus dalam satu query relasional (pangkas 1 roundtrip DB).
         const { data: profile, error } = await supabaseAdmin
             .from('profiles')
             .select(`
                 id, email, full_name, base_role, status, email_verified,
                 is_profile_complete, nomor_induk, rejection_reason, status_reason,
                 total_poin, avatar_url, bio, alamat, no_hp,
-                divisi_id, divisi:divisi_id ( id, nama )
+                divisi_id, divisi:divisi_id ( id, nama ),
+                user_permissions:user_permissions!user_permissions_user_id_fkey ( permission, target_id )
             `)
             .eq('id', userId)
             .single();
@@ -77,17 +77,7 @@ export const authGuard = async (req, res, next) => {
             return res.status(401).json({ success: false, message: 'User profile not found' });
         }
 
-        const { data: permissions, error: permError } = await supabaseAdmin
-            .from('user_permissions')
-            .select('permission, target_id')
-            .eq('user_id', userId);
-
-        if (permError) {
-            logger.error({ userId, code: permError.code }, 'Gagal memuat permission');
-            return res.status(503).json({ success: false, message: 'Gagal memuat hak akses pengguna. Silakan coba lagi.' });
-        }
-
-        const perms = permissions || [];
+        const perms = Array.isArray(profile.user_permissions) ? profile.user_permissions : [];
 
         const user = {
             id: profile.id,

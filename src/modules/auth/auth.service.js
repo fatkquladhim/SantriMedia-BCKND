@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { supabaseAdmin, createAnonClient } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
 import { auditAuth, auditData } from '../../shared/audit.js';
@@ -18,7 +19,35 @@ export class AuthService {
      * Tidak ada whitelist lagi: siapa pun boleh mendaftar, yang
      * menahan adalah persetujuan admin.
      */
+    async checkLeakedPassword(password) {
+        try {
+            const sha1 = crypto.createHash('sha1').update(String(password)).digest('hex').toUpperCase();
+            const prefix = sha1.slice(0, 5);
+            const suffix = sha1.slice(5);
+            const res = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`, {
+                headers: { 'Add-Padding': 'true', 'User-Agent': 'SantriMedia-SecurityCheck' },
+                signal: AbortSignal.timeout(2500),
+            });
+            if (!res.ok) return;
+            const text = await res.text();
+            for (const line of text.split(/\r?\n/)) {
+                const [hashSuffix, countStr] = line.split(':');
+                if (hashSuffix?.trim() === suffix && Number(countStr) > 0) {
+                    throw new ValidationError([{
+                        field: 'password',
+                        message: 'Kata sandi ini pernah bocor di internet. Gunakan kombinasi kata sandi lain yang lebih unik.',
+                    }]);
+                }
+            }
+        } catch (err) {
+            if (err instanceof ValidationError) throw err;
+            logger.warn({ msg: err?.message }, 'HIBP leaked password check skipped (network/timeout)');
+        }
+    }
+
     async register({ email, password }) {
+        await this.checkLeakedPassword(password);
+
         const { data: existing } = await supabaseAdmin
             .from('profiles')
             .select('id, status')
@@ -124,21 +153,18 @@ export class AuthService {
                 id, email, full_name, base_role, status, email_verified,
                 is_profile_complete, has_seen_tour, nomor_induk, rejection_reason, status_reason,
                 total_poin, avatar_url, bio, alamat, no_hp, last_seen_at,
-                divisi_id, divisi:divisi_id ( id, nama )
+                divisi_id, divisi:divisi_id ( id, nama ),
+                user_permissions:user_permissions!user_permissions_user_id_fkey ( permission )
             `)
             .eq('id', userId)
             .single();
 
         if (error) throw error;
 
-        const { data: permissions } = await supabaseAdmin
-            .from('user_permissions')
-            .select('permission, target_id')
-            .eq('user_id', userId);
-
+        const { user_permissions: perms, ...rest } = profile;
         return {
-            ...profile,
-            dynamic_permissions: (permissions || []).map(p => p.permission),
+            ...rest,
+            dynamic_permissions: Array.isArray(perms) ? perms.map(p => p.permission) : [],
         };
     }
 

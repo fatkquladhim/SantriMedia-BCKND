@@ -36,3 +36,15 @@ export const aiLimiter = rateLimit({
         message: 'Terlalu banyak request AI. Coba lagi dalam 1 menit.',
     },
 });
+
+// Public portfolio anti-scraping limiter
+export const portfolioLimiter = rateLimit({
+    windowMs: 60 * 1000, // 1 minute
+    max: 45,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: {
+        success: false,
+        message: 'Terlalu banyak permintaan portofolio. Coba lagi dalam 1 menit.',
+    },
+});

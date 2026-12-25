@@ -4,7 +4,10 @@ import { ApiResponse } from '../../shared/apiResponse.js';
 const divisiService = new DivisiService();
 
 export const list = async (req, res, next) => {
-    try { return ApiResponse.success(res, await divisiService.list()); }
+    try {
+        res.set('Cache-Control', 'private, max-age=60');
+        return ApiResponse.success(res, await divisiService.list());
+    }
     catch (err) { next(err); }
 };
 
