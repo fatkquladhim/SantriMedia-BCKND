@@ -6,9 +6,12 @@ const DANGEROUS_PATTERNS = [
     /ignore\s+previous\s+instructions/i,
     /disregard\s+all\s+prior/i,
     /forget\s+everything/i,
+    /abaikan\s+(?:semua\s+)?instruksi\s+sebelumnya/i,
+    /lupakan\s+(?:semua\s+)?perintah/i,
     /system\s*prompt/i,
     /you\s+are\s+now/i,
     /act\s+as\s+(?:a\s+)?(?:hacker|admin|root)/i,
+    /<\/?(?:system|context|user_input|instructions)[^>]*>/gi,
     /```/g, // Code block delimiters
     /\$\{.*\}/g, // Template literals
     /<script/i,

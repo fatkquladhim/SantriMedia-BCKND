@@ -8,6 +8,10 @@ const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 const NON_CHAT_MODEL_PATTERN = /(decision|embed|whisper|tts|dall-e|moderation|rerank)/i;
 const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
 
+export function hasServerAiKey() {
+    return Boolean(String(env.openRouter?.apiKey || '').trim());
+}
+
 function decodeIpv4MappedHex(tail) {
     // WHATWG URL mengonversi ::ffff:127.0.0.1 menjadi ::ffff:7f00:1 (dua blok hex 16-bit).
     const parts = tail.split(':');
@@ -157,9 +161,13 @@ export function extractAiConfig(req) {
     };
 }
 
-export async function listAiModels(aiConfig = {}) {
-    const baseUrl = await assertPublicAiHost(aiConfig.baseUrl || DEFAULT_BASE_URL);
-    const apiKey = String(aiConfig.apiKey || '').trim();
+export async function listAiModels(aiConfig = {}, { allowServerFallback = false } = {}) {
+    const userKey = String(aiConfig.apiKey || '').trim();
+    const usingServerKey = !userKey && allowServerFallback && hasServerAiKey();
+    const apiKey = userKey || (usingServerKey ? String(env.openRouter.apiKey).trim() : '');
+    // Kunci server HANYA dikirim ke endpoint resmi OpenRouter agar tidak pernah bocor ke Base URL kustom.
+    const rawBaseUrl = usingServerKey ? DEFAULT_BASE_URL : (aiConfig.baseUrl || DEFAULT_BASE_URL);
+    const baseUrl = await assertPublicAiHost(rawBaseUrl);
     const headers = { 'Content-Type': 'application/json' };
     if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
@@ -194,12 +202,16 @@ export async function listAiModels(aiConfig = {}) {
 
 export async function chatCompletion(messages, options = {}) {
     const aiConfig = options.aiConfig || {};
-    const apiKey = String(aiConfig.apiKey || '').trim();
+    const userKey = String(aiConfig.apiKey || '').trim();
+    const usingServerKey = !userKey && Boolean(options.allowServerFallback) && hasServerAiKey();
+    const apiKey = userKey || (usingServerKey ? String(env.openRouter.apiKey).trim() : '');
     if (!apiKey) {
-        throw new AppError('API Key AI belum dikonfigurasi. Masukkan Base URL, API Key, dan Model pada halaman Asisten AI.', 400);
+        throw new AppError('API Key AI belum dikonfigurasi. Buka Pengaturan AI untuk memasukkan API Key Anda, atau minta Admin mengisi OPENROUTER_API_KEY di server.', 400);
     }
 
-    const baseUrl = await assertPublicAiHost(aiConfig.baseUrl || DEFAULT_BASE_URL);
+    // Kunci server HANYA boleh dikirim ke endpoint resmi OpenRouter (anti kebocoran kunci ke host pihak ketiga).
+    const rawBaseUrl = usingServerKey ? DEFAULT_BASE_URL : (aiConfig.baseUrl || DEFAULT_BASE_URL);
+    const baseUrl = await assertPublicAiHost(rawBaseUrl);
     const model = String(aiConfig.model || options.model || env.openRouter.model).trim();
 
     try {
