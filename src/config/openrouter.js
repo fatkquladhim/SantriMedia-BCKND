@@ -4,7 +4,7 @@ import { env } from './environment.js';
 import { AppError } from '../shared/errors.js';
 import { logger } from '../shared/logger.js';
 
-const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
+export const DEFAULT_BASE_URL = 'https://openrouter.ai/api/v1';
 const NON_CHAT_MODEL_PATTERN = /(decision|embed|whisper|tts|dall-e|moderation|rerank)/i;
 const MAX_AI_RESPONSE_BYTES = 2 * 1024 * 1024;
 
@@ -200,13 +200,16 @@ export async function listAiModels(aiConfig = {}, { allowServerFallback = false 
         .slice(0, 150);
 }
 
-export async function chatCompletion(messages, options = {}) {
+/**
+ * Eksekusi satu panggilan /chat/completions dengan dukungan penuh OpenAI tool_calls.
+ */
+export async function chatCompletionFull(messages, options = {}) {
     const aiConfig = options.aiConfig || {};
     const userKey = String(aiConfig.apiKey || '').trim();
     const usingServerKey = !userKey && Boolean(options.allowServerFallback) && hasServerAiKey();
     const apiKey = userKey || (usingServerKey ? String(env.openRouter.apiKey).trim() : '');
     if (!apiKey) {
-        throw new AppError('API Key AI belum dikonfigurasi. Buka Pengaturan AI untuk memasukkan API Key Anda, atau minta Admin mengisi OPENROUTER_API_KEY di server.', 400);
+        throw new AppError('API Key AI belum dikonfigurasi. Hubungkan provider LLM di Pengaturan AI atau minta Admin mengisi OPENROUTER_API_KEY di server.', 400);
     }
 
     // Kunci server HANYA boleh dikirim ke endpoint resmi OpenRouter (anti kebocoran kunci ke host pihak ketiga).
@@ -214,51 +217,196 @@ export async function chatCompletion(messages, options = {}) {
     const baseUrl = await assertPublicAiHost(rawBaseUrl);
     const model = String(aiConfig.model || options.model || env.openRouter.model).trim();
 
+    const body = {
+        model,
+        messages,
+        temperature: options.temperature ?? 0.7,
+        max_tokens: options.max_tokens ?? 1024,
+        stream: false,
+    };
+
+    if (Array.isArray(options.tools) && options.tools.length > 0) {
+        body.tools = options.tools;
+        body.tool_choice = options.tool_choice || 'auto';
+    }
+
+    const fetchFn = options.fetchFn || fetch;
     try {
-        const response = await fetch(`${baseUrl}/chat/completions`, {
+        const response = await fetchFn(`${baseUrl}/chat/completions`, {
             method: 'POST',
             redirect: 'error',
-            signal: AbortSignal.timeout(20000),
+            signal: AbortSignal.timeout(options.timeoutMs ?? 25000),
             headers: {
                 'Authorization': `Bearer ${apiKey}`,
                 'HTTP-Referer': env.openRouter.appUrl,
                 'X-Title': env.openRouter.appName,
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({
-                model,
-                messages,
-                temperature: options.temperature ?? 0.7,
-                max_tokens: options.max_tokens ?? 1024,
-                stream: false,
-            }),
+            body: JSON.stringify(body),
         });
 
         if (!response.ok) {
             const errorData = await response.json().catch(() => ({}));
-            const upstreamMsg = errorData?.error?.message || response.statusText;
-            if (response.status === 400 && /(decisions model|cannot be used with the chat\/completions|not a chat model)/i.test(String(upstreamMsg))) {
-                throw new AppError(
-                    `Model "${model}" bukan model chat (/chat/completions). Gunakan model chat seperti "openrouter/free" atau "google/gemini-2.0-flash-001", atau tekan "Muat Model" untuk memilih model yang kompatibel.`,
+            const upstreamMsg = errorData?.error?.message || response.statusText || 'Unknown error';
+            const err = response.status === 400 && /(decisions model|cannot be used with the chat\/completions|not a chat model)/i.test(String(upstreamMsg))
+                ? new AppError(
+                    `Model "${model}" bukan model chat (/chat/completions). Gunakan model chat seperti "openrouter/free" atau "google/gemini-2.0-flash-001".`,
                     400
+                )
+                : new AppError(
+                    `Endpoint AI error ${response.status}: ${upstreamMsg}`,
+                    response.status >= 400 && response.status < 500 ? 400 : 502
                 );
-            }
-            throw new AppError(
-                `Endpoint AI error ${response.status}: ${upstreamMsg}`,
-                response.status >= 400 && response.status < 500 ? 400 : 502
-            );
+            err.upstreamStatus = response.status;
+            err.upstreamMessage = String(upstreamMsg);
+            throw err;
         }
 
         const data = await readJsonWithCap(response);
-        return data.choices?.[0]?.message?.content || '';
+        const choice = data.choices?.[0];
+        const msg = choice?.message || {};
+        const toolCalls = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+
+        return {
+            content: typeof msg.content === 'string' ? msg.content : '',
+            tool_calls: toolCalls,
+            finish_reason: choice?.finish_reason || 'stop',
+            model: data.model || model,
+            base_url: baseUrl,
+            usage: data.usage || null,
+        };
     } catch (error) {
-        logger.error({ message: error?.message, baseUrl, model }, 'AI BYOK chat completion failed');
+        logger.error({ message: error?.message, baseUrl, model, upstreamStatus: error?.upstreamStatus }, 'AI chat completion failed');
         throw error;
     }
 }
 
+/**
+ * Eksekusi chat completion dengan rantai fallback multi-provider ala 9Router.
+ * Jika kandidat pertama kena rate limit (429), kuota habis (402), timeout, atau error lain,
+ * otomatis mencoba kandidat berikutnya hingga berhasil.
+ */
+export async function chatCompletionWithFallback(messages, candidates, options = {}) {
+    if (!Array.isArray(candidates) || candidates.length === 0) {
+        throw new AppError('Belum ada provider LLM yang terhubung. Buka Pengaturan > Asisten AI untuk menautkan provider.', 400);
+    }
+
+    const nowMs = Date.now();
+    const healthy = candidates.filter((c) => !c.cooldownUntil || Date.parse(c.cooldownUntil) <= nowMs);
+    const ordered = healthy.length > 0
+        ? [...healthy, ...candidates.filter((c) => !healthy.includes(c))]
+        : candidates;
+
+    const attempts = [];
+    let lastError = null;
+
+    for (const candidate of ordered) {
+        try {
+            const res = await chatCompletionFull(messages, {
+                ...options,
+                aiConfig: {
+                    baseUrl: candidate.baseUrl,
+                    apiKey: candidate.apiKey,
+                    model: candidate.model,
+                },
+                allowServerFallback: Boolean(candidate.isServerFallback),
+            });
+
+            if (typeof options.onCandidateSuccess === 'function') {
+                await Promise.resolve(options.onCandidateSuccess(candidate)).catch(() => {});
+            }
+
+            return {
+                ...res,
+                used_provider: {
+                    id: candidate.id || null,
+                    provider_id: candidate.providerId || 'custom',
+                    label: candidate.label || candidate.providerId || 'AI Provider',
+                    model: candidate.model || res.model,
+                    is_server_fallback: Boolean(candidate.isServerFallback),
+                },
+                fallback_attempts: attempts,
+            };
+        } catch (err) {
+            lastError = err;
+            const upstreamStatus = err?.upstreamStatus || (err?.name === 'TimeoutError' ? 408 : 500);
+            attempts.push({
+                label: candidate.label || candidate.providerId || 'AI Provider',
+                model: candidate.model,
+                status: upstreamStatus,
+                error: String(err?.upstreamMessage || err?.message || 'Unknown error').slice(0, 180),
+            });
+
+            if (typeof options.onCandidateError === 'function') {
+                await Promise.resolve(options.onCandidateError(candidate, err, upstreamStatus)).catch(() => {});
+            }
+
+            // Jika provider menolak parameter `tools` (beberapa model gratis belum support tool calling),
+            // coba ulang sekali tanpa `tools` sebelum berpindah ke provider lain.
+            const isToolUnsupported = upstreamStatus === 400
+                && Array.isArray(options.tools)
+                && options.tools.length > 0
+                && /(tool|function.?call)/i.test(String(err?.upstreamMessage || err?.message || ''));
+
+            if (isToolUnsupported) {
+                try {
+                    const retryWithoutTools = await chatCompletionFull(messages, {
+                        ...options,
+                        tools: undefined,
+                        tool_choice: undefined,
+                        aiConfig: {
+                            baseUrl: candidate.baseUrl,
+                            apiKey: candidate.apiKey,
+                            model: candidate.model,
+                        },
+                        allowServerFallback: Boolean(candidate.isServerFallback),
+                    });
+                    if (typeof options.onCandidateSuccess === 'function') {
+                        await Promise.resolve(options.onCandidateSuccess(candidate)).catch(() => {});
+                    }
+                    return {
+                        ...retryWithoutTools,
+                        used_provider: {
+                            id: candidate.id || null,
+                            provider_id: candidate.providerId || 'custom',
+                            label: candidate.label || candidate.providerId || 'AI Provider',
+                            model: candidate.model || retryWithoutTools.model,
+                            is_server_fallback: Boolean(candidate.isServerFallback),
+                        },
+                        fallback_attempts: attempts,
+                        tools_degraded: true,
+                    };
+                } catch {
+                    // lanjutkan ke kandidat fallback berikutnya
+                }
+            }
+        }
+    }
+
+    if (attempts.length === 1 && lastError instanceof AppError) {
+        throw lastError;
+    }
+
+    const summary = attempts.map((a) => `${a.label} (${a.status})`).join(' -> ');
+    throw new AppError(
+        `Semua provider AI gagal merespons (${summary}). Periksa kuota atau API Key di Pengaturan AI.`,
+        lastError?.statusCode === 400 ? 400 : 502
+    );
+}
+
+export async function chatCompletion(messages, options = {}) {
+    const res = await chatCompletionFull(messages, options);
+    return res.content;
+}
+
 export async function chatCompletionJSON(messages, options = {}) {
-    const raw = await chatCompletion(messages, options);
+    let raw;
+    if (Array.isArray(options.aiConfig?.candidates) && options.aiConfig.candidates.length > 0) {
+        const res = await chatCompletionWithFallback(messages, options.aiConfig.candidates, options);
+        raw = res.content;
+    } else {
+        raw = await chatCompletion(messages, options);
+    }
 
     try {
         const jsonMatch = raw.match(/```json\s*([\s\S]*?)```/) || raw.match(/\{[\s\S]*\}/);

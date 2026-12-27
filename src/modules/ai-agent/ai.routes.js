@@ -8,9 +8,14 @@ import { validate } from '../../middleware/validator.js';
 
 const router = Router();
 
+const uuidParam = [param('id').isUUID().withMessage('ID harus UUID yang valid')];
+
 const chatValidation = [
     body('message').trim().notEmpty().withMessage('Pesan tidak boleh kosong').isLength({ max: 2000 }).withMessage('Pesan maksimal 2000 karakter'),
     body('history').optional().isArray({ max: 12 }).withMessage('Riwayat chat terlalu panjang'),
+    body('conversation_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('conversation_id harus UUID'),
+    body('combo_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('combo_id harus UUID'),
+    body('provider_connection_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('provider_connection_id harus UUID'),
 ];
 
 const dispatchValidation = [
@@ -22,15 +27,52 @@ const gradeParamValidation = [
     param('userId').isUUID().withMessage('userId harus UUID'),
 ];
 
+const providerValidation = [
+    body('provider_id').trim().notEmpty().withMessage('provider_id wajib diisi'),
+    body('label').trim().notEmpty().withMessage('Nama koneksi wajib diisi').isLength({ max: 80 }),
+    body('base_url').trim().notEmpty().withMessage('Base URL wajib diisi'),
+    body('default_model').trim().notEmpty().withMessage('Model default wajib diisi').isLength({ max: 160 }),
+];
+
+const comboValidation = [
+    body('name').trim().notEmpty().withMessage('Nama Combo wajib diisi').isLength({ max: 60 }),
+    body('steps').isArray({ min: 1, max: 6 }).withMessage('Combo membutuhkan 1 sampai 6 langkah'),
+];
+
 // Kapabilitas & daftar prompt sesuai izin peran user yang login (untuk seluruh user aktif).
 router.get('/capabilities', authGuard, AiController.getCapabilities);
 
-// Chat Asisten Santri Media untuk seluruh user aktif (konteks data dibatasi ketat per role/izin).
+// Chat Asisten Santri Media (multi-provider fallback + history 30 hari + tool calling)
 router.post('/chat', authGuard, aiLimiter, validate(chatValidation), AiController.chat);
 
-// Daftar model & tes koneksi BYOK (semua user aktif boleh mengonfigurasi kunci sendiri).
+// Daftar model & tes koneksi BYOK legacy
 router.post('/models', authGuard, aiLimiter, AiController.listModels);
 router.post('/test', authGuard, aiLimiter, AiController.testConnection);
+
+// 9Router-style Multi-Provider Vault & OpenRouter OAuth PKCE
+router.get('/providers', authGuard, AiController.listProviders);
+router.post('/providers', authGuard, validate(providerValidation), AiController.saveProvider);
+router.patch('/providers/reorder', authGuard, AiController.reorderProviders);
+router.patch('/providers/:id/toggle', authGuard, validate(uuidParam), AiController.toggleProvider);
+router.delete('/providers/:id', authGuard, validate(uuidParam), AiController.deleteProvider);
+router.post('/providers/:id/test', authGuard, aiLimiter, validate(uuidParam), AiController.testSavedProvider);
+router.get('/providers/:id/models', authGuard, aiLimiter, validate(uuidParam), AiController.listModelsForSavedProvider);
+router.post('/oauth/openrouter/exchange', authGuard, aiLimiter, AiController.exchangeOpenRouterOAuth);
+
+// 9Router-style Combos (Fallback Chains)
+router.get('/combos', authGuard, AiController.listCombos);
+router.post('/combos', authGuard, validate(comboValidation), AiController.saveCombo);
+router.delete('/combos/:id', authGuard, validate(uuidParam), AiController.deleteCombo);
+
+// Riwayat Percakapan AI (otomatis terhapus 30 hari sejak dibuat)
+router.get('/conversations', authGuard, AiController.listConversations);
+router.get('/conversations/:id', authGuard, validate(uuidParam), AiController.getConversation);
+router.delete('/conversations/:id', authGuard, validate(uuidParam), AiController.deleteConversation);
+router.delete('/conversations', authGuard, AiController.clearConversations);
+
+// Konfirmasi / Pembatalan Aksi Tulis AI (Human-in-the-Loop)
+router.post('/actions/:id/confirm', authGuard, validate(uuidParam), AiController.confirmAction);
+router.post('/actions/:id/cancel', authGuard, validate(uuidParam), AiController.cancelAction);
 
 // Alat khusus berbasis izin
 router.post(

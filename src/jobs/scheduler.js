@@ -5,6 +5,7 @@ import { InventarisService } from '../modules/inventaris/inventaris.service.js';
 import { IzinService } from '../modules/izin/izin.service.js';
 import { NotificationService } from '../modules/notifications/notifications.service.js';
 import { TasksService } from '../modules/tasks/tasks.service.js';
+import { AiHistoryService } from '../modules/ai-agent/aiHistory.service.js';
 
 /**
  * Satu kali pemindaian deadline. Idempoten: memanggilnya dua kali pada hari
@@ -15,7 +16,7 @@ import { TasksService } from '../modules/tasks/tasks.service.js';
  * /api/v1/jobs/deadline-scan (Vercel, tempat in-process cron tidak hidup).
  */
 export async function runDeadlineScan() {
-    const hasil = { sewa: false, peminjaman: false, izinExpired: false, notifPruned: false, revisionImagesPurged: false };
+    const hasil = { sewa: false, peminjaman: false, izinExpired: false, notifPruned: false, revisionImagesPurged: false, aiHistoryPruned: false };
 
     try {
         const service = new StaffAlatService();
@@ -52,6 +53,13 @@ export async function runDeadlineScan() {
         hasil.revisionImagesPurged = true;
     } catch (err) {
         logger.error({ err }, 'Expired revision images purge failed');
+    }
+
+    try {
+        await new AiHistoryService().pruneExpired();
+        hasil.aiHistoryPruned = true;
+    } catch (err) {
+        logger.error({ err }, 'Expired AI conversations prune failed');
     }
 
     return hasil;
