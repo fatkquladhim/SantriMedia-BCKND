@@ -4,6 +4,7 @@ import { chatCompletionWithFallback } from '../../config/openrouter.js';
 import { maskApiKey } from './aiRouter.service.js';
 import { AI_HISTORY_RETENTION_DAYS, buildConversationTitle } from './aiHistory.service.js';
 import { getAllowedToolsForUser, buildOpenAiToolSchemas } from './aiTools.service.js';
+import { normalizeAiPreferences } from './assistant.service.js';
 
 test('chatCompletionWithFallback fails over on 429 and skips cooling-down candidates first', async () => {
     const calls = [];
@@ -110,4 +111,24 @@ test('AI history retention is fixed to 30 days and helper formatters work safely
     assert.equal(buildConversationTitle('Buat agenda rapat mingguan divisi desain'), 'Buat agenda rapat mingguan divisi desain');
     assert.equal(maskApiKey('sk-or-v1-1234567890abcdef'), 'sk-or-...cdef');
     assert.equal(maskApiKey('short'), 'sho***rt');
+});
+
+test('normalizeAiPreferences validates enum values and sanitizes custom instructions', () => {
+    const clean = normalizeAiPreferences({
+        tone: 'eksekutif',
+        format: 'poin',
+        length: 'singkat',
+        custom_instructions: '  Selalu awali dengan ringkasan 1 kalimat.  ',
+    });
+    assert.deepEqual(clean, {
+        tone: 'eksekutif',
+        format: 'poin',
+        length: 'singkat',
+        custom_instructions: 'Selalu awali dengan ringkasan 1 kalimat.',
+    });
+
+    const fallback = normalizeAiPreferences({ tone: 'invalid', format: 'bad', length: 'huge' });
+    assert.equal(fallback.tone, 'santri_ramah');
+    assert.equal(fallback.format, 'otomatis');
+    assert.equal(fallback.length, 'sedang');
 });

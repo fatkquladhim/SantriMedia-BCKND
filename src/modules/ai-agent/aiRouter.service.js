@@ -40,10 +40,30 @@ export function maskApiKey(key) {
     return `${clean.slice(0, 6)}...${clean.slice(-4)}`;
 }
 
+function normalizeSelectedModels(rawList, defaultModel) {
+    const cleanDefault = String(defaultModel || '').trim().slice(0, 160);
+    const list = Array.isArray(rawList) ? rawList : [];
+    const seen = new Set();
+    const out = [];
+    if (cleanDefault) {
+        seen.add(cleanDefault);
+        out.push(cleanDefault);
+    }
+    for (const item of list) {
+        const id = String(item || '').trim().slice(0, 160);
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        out.push(id);
+        if (out.length >= 15) break;
+    }
+    return out;
+}
+
 function toPublicProvider(row) {
     const nowMs = Date.now();
     const cooldownMs = row.cooldown_until ? Date.parse(row.cooldown_until) : 0;
     const isCoolingDown = Boolean(cooldownMs && cooldownMs > nowMs);
+    const selectedModels = normalizeSelectedModels(row.selected_models, row.default_model);
     return {
         id: row.id,
         provider_id: row.provider_id,
@@ -52,6 +72,7 @@ function toPublicProvider(row) {
         base_url: row.base_url,
         api_key_masked: row.api_key_masked,
         default_model: row.default_model,
+        selected_models: selectedModels,
         priority: row.priority,
         is_enabled: row.is_enabled,
         status: !row.is_enabled ? 'disabled' : isCoolingDown ? 'cooldown' : row.last_error ? 'warning' : 'active',
@@ -67,7 +88,7 @@ export class AiRouterService {
     async listProviders(userId) {
         const { data, error } = await supabaseAdmin
             .from('user_ai_providers')
-            .select('id, provider_id, label, auth_type, base_url, api_key_masked, default_model, priority, is_enabled, cooldown_until, last_error, last_used_at, created_at, updated_at')
+            .select('id, provider_id, label, auth_type, base_url, api_key_masked, default_model, selected_models, priority, is_enabled, cooldown_until, last_error, last_used_at, created_at, updated_at')
             .eq('user_id', userId)
             .order('priority', { ascending: true })
             .order('created_at', { ascending: true });
@@ -85,8 +106,10 @@ export class AiRouterService {
         if (!label) throw new AppError('Nama koneksi provider wajib diisi.', 400);
 
         const baseUrl = validateAiBaseUrl(payload.base_url);
-        const defaultModel = String(payload.default_model || '').trim().slice(0, 160);
-        if (!defaultModel) throw new AppError('Model default wajib diisi.', 400);
+        const rawSelected = Array.isArray(payload.selected_models) ? payload.selected_models : [];
+        const defaultModel = String(payload.default_model || rawSelected[0] || '').trim().slice(0, 160);
+        if (!defaultModel) throw new AppError('Minimal 1 model wajib dipilih.', 400);
+        const selectedModels = normalizeSelectedModels(rawSelected, defaultModel);
 
         const authType = payload.auth_type === 'oauth_pkce' ? 'oauth_pkce' : 'api_key';
         const rawKey = String(payload.api_key || '').trim();
@@ -108,6 +131,7 @@ export class AiRouterService {
                 label,
                 base_url: baseUrl,
                 default_model: defaultModel,
+                selected_models: selectedModels,
                 is_enabled: isEnabled,
                 cooldown_until: null,
                 last_error: null,
@@ -155,6 +179,7 @@ export class AiRouterService {
                 api_key_enc: encryptSecret(rawKey),
                 api_key_masked: maskApiKey(rawKey),
                 default_model: defaultModel,
+                selected_models: selectedModels,
                 priority,
                 is_enabled: isEnabled,
                 created_at: nowIso,

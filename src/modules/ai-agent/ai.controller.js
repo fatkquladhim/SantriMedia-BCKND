@@ -29,16 +29,32 @@ async function buildEnrichedAiConfig(req) {
 
 export const getCapabilities = async (req, res, next) => {
     try {
-        const [caps, providers, combos] = await Promise.all([
+        const [caps, providers, combos, aiPreferences] = await Promise.all([
             Promise.resolve(getUserAiCapabilities(req.user)),
             aiRouter.listProviders(req.user.id),
             aiRouter.listCombos(req.user.id),
+            assistantService.getPreferences(req.user.id).catch(() => null),
         ]);
         return ApiResponse.success(res, {
             ...caps,
             connected_providers_count: providers.filter((p) => p.is_enabled).length,
             combos_count: combos.length,
+            ai_preferences: aiPreferences,
         });
+    } catch (err) { next(err); }
+};
+
+export const getPreferences = async (req, res, next) => {
+    try {
+        const prefs = await assistantService.getPreferences(req.user.id);
+        return ApiResponse.success(res, prefs);
+    } catch (err) { next(err); }
+};
+
+export const updatePreferences = async (req, res, next) => {
+    try {
+        const saved = await assistantService.updatePreferences(req.user.id, req.body || {});
+        return ApiResponse.success(res, saved, 'Preferensi output Kang Ahmad tersimpan');
     } catch (err) { next(err); }
 };
 

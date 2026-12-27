@@ -222,7 +222,7 @@ export class TasksService {
                 }
             }
 
-            await this._purgeTaskRevisionImages(id);
+            // Screenshot revisi tidak langsung dihapus saat ACC; dibersihkan otomatis oleh cron setelah 14 hari (2 minggu).
 
             await this._insertSystemComment({
                 taskId: id,
@@ -471,7 +471,7 @@ export class TasksService {
         }
     }
 
-    async purgeExpiredRevisionImages(daysOld = 30) {
+    async purgeExpiredRevisionImages(daysOld = 14) {
         const cutoff = new Date(Date.now() - daysOld * 24 * 60 * 60 * 1000).toISOString();
         const { data: rows, error } = await supabaseAdmin
             .from('task_comments')

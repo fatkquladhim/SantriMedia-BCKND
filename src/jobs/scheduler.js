@@ -49,7 +49,7 @@ export async function runDeadlineScan() {
     }
 
     try {
-        await new TasksService().purgeExpiredRevisionImages(30);
+        await new TasksService().purgeExpiredRevisionImages(14);
         hasil.revisionImagesPurged = true;
     } catch (err) {
         logger.error({ err }, 'Expired revision images purge failed');

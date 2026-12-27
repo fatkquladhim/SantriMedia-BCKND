@@ -31,7 +31,8 @@ const providerValidation = [
     body('provider_id').trim().notEmpty().withMessage('provider_id wajib diisi'),
     body('label').trim().notEmpty().withMessage('Nama koneksi wajib diisi').isLength({ max: 80 }),
     body('base_url').trim().notEmpty().withMessage('Base URL wajib diisi'),
-    body('default_model').trim().notEmpty().withMessage('Model default wajib diisi').isLength({ max: 160 }),
+    body('default_model').optional({ checkFalsy: true }).trim().isLength({ max: 160 }),
+    body('selected_models').optional().isArray({ max: 15 }).withMessage('Maksimal 15 model per provider'),
 ];
 
 const comboValidation = [
@@ -41,6 +42,8 @@ const comboValidation = [
 
 // Kapabilitas & daftar prompt sesuai izin peran user yang login (untuk seluruh user aktif).
 router.get('/capabilities', authGuard, AiController.getCapabilities);
+router.get('/preferences', authGuard, AiController.getPreferences);
+router.put('/preferences', authGuard, AiController.updatePreferences);
 
 // Chat Asisten Santri Media (multi-provider fallback + history 30 hari + tool calling)
 router.post('/chat', authGuard, aiLimiter, validate(chatValidation), AiController.chat);

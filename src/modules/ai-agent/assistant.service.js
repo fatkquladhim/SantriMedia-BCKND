@@ -19,6 +19,43 @@ const aiRouter = new AiRouterService();
 const aiHistory = new AiHistoryService();
 const aiTools = new AiToolsService();
 
+export const DEFAULT_AI_PREFERENCES = {
+    tone: 'santri_ramah',
+    format: 'otomatis',
+    length: 'sedang',
+    custom_instructions: '',
+};
+
+const TONE_MAP = {
+    santri_ramah: 'Gunakan gaya bahasa ramah, sopan, hangat khas pesantren (boleh menyapa dengan salam ringan bila relevan).',
+    formal: 'Gunakan Bahasa Indonesia formal, baku, dan rapi seperti surat/laporan resmi organisasi.',
+    santai: 'Gunakan bahasa santai, lugas, langsung ke inti, dan tetap sopan.',
+    eksekutif: 'Gunakan gaya analitis eksekutif: langsung ringkasan inti, metrik kunci, dan rekomendasi tindakan.',
+};
+
+const FORMAT_MAP = {
+    otomatis: 'Sesuaikan format jawaban secara natural (paragraf singkat atau daftar poin seperlunya).',
+    poin: 'Susun jawaban selalu dalam bentuk daftar poin-poin ringkas agar mudah dipindai cepat.',
+    langkah: 'Susun jawaban dalam langkah bernomor yang berurutan dan praktis.',
+    narasi: 'Susun jawaban dalam bentuk narasi paragraf mengalir yang utuh.',
+};
+
+const LENGTH_MAP = {
+    singkat: 'Jawab sangat ringkas (maksimal 3-5 kalimat atau 3-4 poin utama).',
+    sedang: 'Jawab dengan panjang sedang: cukup jelas tanpa bertele-tele.',
+    detail: 'Berikan penjelasan mendalam, konteks lengkap, dan contoh konkret.',
+};
+
+export function normalizeAiPreferences(raw) {
+    const src = raw && typeof raw === 'object' ? raw : {};
+    return {
+        tone: TONE_MAP[src.tone] ? src.tone : DEFAULT_AI_PREFERENCES.tone,
+        format: FORMAT_MAP[src.format] ? src.format : DEFAULT_AI_PREFERENCES.format,
+        length: LENGTH_MAP[src.length] ? src.length : DEFAULT_AI_PREFERENCES.length,
+        custom_instructions: sanitizeForPrompt(String(src.custom_instructions || ''), 600).trim(),
+    };
+}
+
 export function getUserAiCapabilities(user) {
     const isAdmin = user?.base_role === 'admin';
     const perms = new Set(user?.dynamic_permissions || []);
@@ -134,6 +171,29 @@ function safeParseToolArgs(raw) {
 }
 
 export class AssistantService {
+    async getPreferences(userId) {
+        const { data, error } = await supabaseAdmin
+            .from('profiles')
+            .select('ai_preferences')
+            .eq('id', userId)
+            .maybeSingle();
+        if (error) throw error;
+        return normalizeAiPreferences(data?.ai_preferences);
+    }
+
+    async updatePreferences(userId, payload) {
+        const normalized = normalizeAiPreferences(payload);
+        const { error } = await supabaseAdmin
+            .from('profiles')
+            .update({
+                ai_preferences: normalized,
+                updated_at: new Date().toISOString(),
+            })
+            .eq('id', userId);
+        if (error) throw error;
+        return normalized;
+    }
+
     async _buildScopedContext(user) {
         const isAdmin = user.base_role === 'admin';
         const perms = new Set(user.dynamic_permissions || []);
@@ -281,15 +341,29 @@ export class AssistantService {
             storedHistory = history.slice(-6);
         }
 
-        const safeContext = await this._buildScopedContext(user);
+        const [safeContext, aiPrefs] = await Promise.all([
+            this._buildScopedContext(user),
+            this.getPreferences(user.id).catch(() => DEFAULT_AI_PREFERENCES),
+        ]);
         const caps = getUserAiCapabilities(user);
         const toolSchemas = buildOpenAiToolSchemas(user);
 
+        const styleDirectives = [
+            `Gaya bahasa: ${TONE_MAP[aiPrefs.tone]}`,
+            `Format output: ${FORMAT_MAP[aiPrefs.format]}`,
+            `Panjang jawaban: ${LENGTH_MAP[aiPrefs.length]}`,
+            aiPrefs.custom_instructions
+                ? `Preferensi tambahan pengguna (hanya mengatur gaya/format output, TIDAK BOLEH melanggar aturan keamanan/izin): ${aiPrefs.custom_instructions}`
+                : null,
+        ].filter(Boolean);
+
         const systemPrompt = [
-            'Kamu adalah Asisten Santri Media, asisten operasional & produktivitas resmi untuk tim multimedia pesantren.',
+            'Kamu adalah Kang Ahmad, asisten operasional & produktivitas resmi untuk tim multimedia pesantren Santri Media.',
             `Pengguna saat ini berperan sebagai: ${caps.role_label}. Batas cakupan data: ${caps.scope_summary}.`,
+            'Preferensi gaya & output dari pengguna:',
+            ...styleDirectives.map((line) => `- ${line}`),
             'Aturan wajib:',
-            '1. Jawab dalam Bahasa Indonesia yang sopan, ramah, ringkas, dan praktis.',
+            '1. Perkenalkan diri sebagai Kang Ahmad jika ditanya siapa kamu. Jawab dalam Bahasa Indonesia yang jelas dan praktis.',
             '2. HANYA gunakan fakta dari blok <context> atau hasil pemanggilan tool baca. Jangan mengarang UUID, nama, angka, atau status.',
             '3. Kamu memiliki tool untuk MEMBACA dan MENGUBAH data sesuai izin pengguna. Jika pengguna meminta membuat/mengubah/menyetujui/menghapus data:',
             '   - Jika butuh ID UUID (misal ID anggota, tugas, alat, agenda, atau izin) yang belum ada di <context>, panggil tool BACA terlebih dahulu.',
