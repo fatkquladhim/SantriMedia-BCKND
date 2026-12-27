@@ -4,6 +4,7 @@ import { InventoryAnomalyService } from './inventoryAnomaly.service.js';
 import { AssistantService, getUserAiCapabilities, resolveKetuaDivisiIds } from './assistant.service.js';
 import { AiRouterService } from './aiRouter.service.js';
 import { AiHistoryService } from './aiHistory.service.js';
+import { AiAttachmentService } from './aiAttachment.service.js';
 import { AiToolsService } from './aiTools.service.js';
 import { extractAiConfig, chatCompletion, listAiModels } from '../../config/openrouter.js';
 import { ApiResponse } from '../../shared/apiResponse.js';
@@ -15,6 +16,7 @@ const inventoryAnomaly = new InventoryAnomalyService();
 const assistantService = new AssistantService();
 const aiRouter = new AiRouterService();
 const aiHistory = new AiHistoryService();
+const aiAttachments = new AiAttachmentService();
 const aiTools = new AiToolsService();
 
 async function buildEnrichedAiConfig(req) {
@@ -62,14 +64,29 @@ export const chat = async (req, res, next) => {
     try {
         const headerAiConfig = extractAiConfig(req);
         const result = await assistantService.chat(req.user, {
-            message: req.body.message,
+            message: req.body.message || '',
             history: req.body.history,
             conversationId: req.body.conversation_id || null,
             comboId: req.body.combo_id || null,
             providerConnectionId: req.body.provider_connection_id || null,
             modelOverride: req.body.model_override || null,
+            attachmentIds: Array.isArray(req.body.attachment_ids) ? req.body.attachment_ids : [],
         }, headerAiConfig);
         return ApiResponse.success(res, result);
+    } catch (err) { next(err); }
+};
+
+export const uploadAttachment = async (req, res, next) => {
+    try {
+        const uploaded = await aiAttachments.uploadAttachment(req.user.id, req.file);
+        return ApiResponse.success(res, uploaded, 'File berhasil dilampirkan (otomatis terhapus setelah 14 hari)');
+    } catch (err) { next(err); }
+};
+
+export const deleteAttachment = async (req, res, next) => {
+    try {
+        await aiAttachments.deleteAttachment(req.user.id, req.params.id);
+        return ApiResponse.success(res, { deleted: true }, 'Lampiran dihapus');
     } catch (err) { next(err); }
 };
 

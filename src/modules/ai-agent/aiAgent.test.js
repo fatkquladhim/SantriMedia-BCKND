@@ -4,7 +4,8 @@ import { chatCompletionWithFallback } from '../../config/openrouter.js';
 import { maskApiKey } from './aiRouter.service.js';
 import { AI_HISTORY_RETENTION_DAYS, buildConversationTitle } from './aiHistory.service.js';
 import { getAllowedToolsForUser, buildOpenAiToolSchemas } from './aiTools.service.js';
-import { normalizeAiPreferences } from './assistant.service.js';
+import { buildKangAhmadSystemPrompt, normalizeAiPreferences } from './assistant.service.js';
+import { AI_ATTACHMENT_RETENTION_DAYS, isValidAiAttachmentFile } from './aiAttachment.service.js';
 
 test('chatCompletionWithFallback fails over on 429 and skips cooling-down candidates first', async () => {
     const calls = [];
@@ -131,4 +132,70 @@ test('normalizeAiPreferences validates enum values and sanitizes custom instruct
     assert.equal(fallback.tone, 'santri_ramah');
     assert.equal(fallback.format, 'otomatis');
     assert.equal(fallback.length, 'sedang');
+});
+
+test('AI attachment retention is 14 days and validates magic bytes strictly', () => {
+    assert.equal(AI_ATTACHMENT_RETENTION_DAYS, 14);
+
+    const pngBuf = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00]);
+    assert.equal(
+        isValidAiAttachmentFile({ originalname: 'desain.png', mimetype: 'image/png', buffer: pngBuf }),
+        true
+    );
+    assert.equal(
+        isValidAiAttachmentFile({ originalname: 'palsu.png', mimetype: 'image/png', buffer: Buffer.from('not-a-png') }),
+        false
+    );
+    assert.equal(
+        isValidAiAttachmentFile({ originalname: 'catatan.txt', mimetype: 'text/plain', buffer: Buffer.from('Halo santri') }),
+        true
+    );
+    assert.equal(
+        isValidAiAttachmentFile({ originalname: 'malware.exe', mimetype: 'application/octet-stream', buffer: Buffer.from('MZ') }),
+        false
+    );
+});
+
+test('buildKangAhmadSystemPrompt enforces natural greetings, consistent naming, and zero em dash', () => {
+    const prompt = buildKangAhmadSystemPrompt(
+        { role_label: 'Ketua Divisi', scope_summary: 'Data divisi Anda' },
+        { tone: 'santri_ramah', format: 'otomatis', length: 'sedang', custom_instructions: '' }
+    );
+    assert.match(prompt, /Wa'alaikumussalam/);
+    assert.match(prompt, /Bapak\/Ibu/);
+    assert.match(prompt, /em dash/i);
+    assert.equal(prompt.includes('\u2014'), false);
+});
+
+test('chatCompletionWithFallback degrades multimodal image payload for text-only models', async () => {
+    let sawArrayContent = false;
+    let sawStringContent = false;
+
+    const mockFetch = async (_url, init) => {
+        const body = JSON.parse(init.body);
+        const userMsg = body.messages[0];
+        if (Array.isArray(userMsg.content)) {
+            sawArrayContent = true;
+            return new Response(JSON.stringify({ error: { message: 'This model does not support image input' } }), {
+                status: 400,
+                headers: { 'content-type': 'application/json' },
+            });
+        }
+        sawStringContent = true;
+        return new Response(JSON.stringify({
+            model: body.model,
+            choices: [{ message: { content: 'Balasan teks fallback' }, finish_reason: 'stop' }],
+        }), { status: 200 });
+    };
+
+    const res = await chatCompletionWithFallback(
+        [{ role: 'user', content: [{ type: 'text', text: 'Cek gambar' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,AA==' } }] }],
+        [{ id: 'c1', providerId: 'groq', label: 'Groq', baseUrl: 'https://1.1.1.1/v1', apiKey: 'k1', model: 'llama-3.3-70b' }],
+        { fetchFn: mockFetch }
+    );
+
+    assert.equal(sawArrayContent, true);
+    assert.equal(sawStringContent, true);
+    assert.equal(res.vision_degraded, true);
+    assert.equal(res.content, 'Balasan teks fallback');
 });

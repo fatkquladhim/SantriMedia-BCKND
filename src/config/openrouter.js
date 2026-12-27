@@ -281,6 +281,21 @@ export async function chatCompletionFull(messages, options = {}) {
     }
 }
 
+function stripMultimodalContent(messages) {
+    let changed = false;
+    const degraded = messages.map((m) => {
+        if (!Array.isArray(m?.content)) return m;
+        changed = true;
+        const parts = m.content.map((p) => {
+            if (p?.type === 'text') return String(p.text || '');
+            if (p?.type === 'image_url') return '[Lampiran gambar tidak dapat dibaca langsung oleh model teks ini.]';
+            return '';
+        }).filter(Boolean);
+        return { ...m, content: parts.join('\n') };
+    });
+    return { degraded, changed };
+}
+
 /**
  * Eksekusi chat completion dengan rantai fallback multi-provider ala 9Router.
  * Jika kandidat pertama kena rate limit (429), kuota habis (402), timeout, atau error lain,
@@ -343,10 +358,11 @@ export async function chatCompletionWithFallback(messages, candidates, options =
 
             // Jika provider menolak parameter `tools` (beberapa model gratis belum support tool calling),
             // coba ulang sekali tanpa `tools` sebelum berpindah ke provider lain.
+            const errText = String(err?.upstreamMessage || err?.message || '');
             const isToolUnsupported = upstreamStatus === 400
                 && Array.isArray(options.tools)
                 && options.tools.length > 0
-                && /(tool|function.?call)/i.test(String(err?.upstreamMessage || err?.message || ''));
+                && /(tool|function.?call)/i.test(errText);
 
             if (isToolUnsupported) {
                 try {
@@ -378,6 +394,46 @@ export async function chatCompletionWithFallback(messages, candidates, options =
                     };
                 } catch {
                     // lanjutkan ke kandidat fallback berikutnya
+                }
+            }
+
+            // Jika model teks menolak input gambar multimodal, turunkan ke konten teks lalu coba ulang sekali.
+            const hasMultimodal = messages.some((m) => Array.isArray(m?.content));
+            const isVisionUnsupported = upstreamStatus === 400
+                && hasMultimodal
+                && /(image|vision|multimodal|content|array|string)/i.test(errText);
+
+            if (isVisionUnsupported) {
+                const { degraded, changed } = stripMultimodalContent(messages);
+                if (changed) {
+                    try {
+                        const retryTextOnly = await chatCompletionFull(degraded, {
+                            ...options,
+                            aiConfig: {
+                                baseUrl: candidate.baseUrl,
+                                apiKey: candidate.apiKey,
+                                model: candidate.model,
+                            },
+                            allowServerFallback: Boolean(candidate.isServerFallback),
+                        });
+                        if (typeof options.onCandidateSuccess === 'function') {
+                            await Promise.resolve(options.onCandidateSuccess(candidate)).catch(() => {});
+                        }
+                        return {
+                            ...retryTextOnly,
+                            used_provider: {
+                                id: candidate.id || null,
+                                provider_id: candidate.providerId || 'custom',
+                                label: candidate.label || candidate.providerId || 'AI Provider',
+                                model: candidate.model || retryTextOnly.model,
+                                is_server_fallback: Boolean(candidate.isServerFallback),
+                            },
+                            fallback_attempts: attempts,
+                            vision_degraded: true,
+                        };
+                    } catch {
+                        // lanjutkan ke kandidat fallback berikutnya
+                    }
                 }
             }
         }

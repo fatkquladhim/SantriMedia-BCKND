@@ -1,17 +1,37 @@
 import { Router } from 'express';
+import multer from 'multer';
 import { body, param } from 'express-validator';
 import * as AiController from './ai.controller.js';
+import { AI_ATTACHMENT_MAX_BYTES } from './aiAttachment.service.js';
 import { authGuard } from '../../middleware/authGuard.js';
 import { permissionGuard } from '../../middleware/permissionGuard.js';
 import { aiLimiter } from '../../middleware/rateLimiter.js';
 import { validate } from '../../middleware/validator.js';
 
 const router = Router();
+const uploadAiFile = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: AI_ATTACHMENT_MAX_BYTES },
+});
 
 const uuidParam = [param('id').isUUID().withMessage('ID harus UUID yang valid')];
 
 const chatValidation = [
-    body('message').trim().notEmpty().withMessage('Pesan tidak boleh kosong').isLength({ max: 2000 }).withMessage('Pesan maksimal 2000 karakter'),
+    body('message')
+        .optional({ nullable: true })
+        .isString()
+        .isLength({ max: 2000 })
+        .withMessage('Pesan maksimal 2000 karakter')
+        .custom((val, { req }) => {
+            const hasMsg = String(val || '').trim().length > 0;
+            const hasAtt = Array.isArray(req.body?.attachment_ids) && req.body.attachment_ids.length > 0;
+            if (!hasMsg && !hasAtt) {
+                throw new Error('Pesan atau lampiran file wajib diisi');
+            }
+            return true;
+        }),
+    body('attachment_ids').optional().isArray({ max: 3 }).withMessage('Maksimal 3 lampiran file per pesan'),
+    body('attachment_ids.*').optional().isUUID().withMessage('ID lampiran harus UUID'),
     body('history').optional().isArray({ max: 12 }).withMessage('Riwayat chat terlalu panjang'),
     body('conversation_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('conversation_id harus UUID'),
     body('combo_id').optional({ nullable: true, checkFalsy: true }).isUUID().withMessage('combo_id harus UUID'),
@@ -45,8 +65,10 @@ router.get('/capabilities', authGuard, AiController.getCapabilities);
 router.get('/preferences', authGuard, AiController.getPreferences);
 router.put('/preferences', authGuard, AiController.updatePreferences);
 
-// Chat Asisten Santri Media (multi-provider fallback + history 30 hari + tool calling)
+// Chat Asisten Santri Media (multi-provider fallback + history 30 hari + tool calling + lampiran 14 hari)
 router.post('/chat', authGuard, aiLimiter, validate(chatValidation), AiController.chat);
+router.post('/attachments', authGuard, aiLimiter, uploadAiFile.single('file'), AiController.uploadAttachment);
+router.delete('/attachments/:id', authGuard, validate(uuidParam), AiController.deleteAttachment);
 
 // Daftar model & tes koneksi BYOK legacy
 router.post('/models', authGuard, aiLimiter, AiController.listModels);

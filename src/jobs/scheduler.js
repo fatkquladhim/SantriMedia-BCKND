@@ -6,6 +6,7 @@ import { IzinService } from '../modules/izin/izin.service.js';
 import { NotificationService } from '../modules/notifications/notifications.service.js';
 import { TasksService } from '../modules/tasks/tasks.service.js';
 import { AiHistoryService } from '../modules/ai-agent/aiHistory.service.js';
+import { AiAttachmentService } from '../modules/ai-agent/aiAttachment.service.js';
 
 /**
  * Satu kali pemindaian deadline. Idempoten: memanggilnya dua kali pada hari
@@ -16,7 +17,7 @@ import { AiHistoryService } from '../modules/ai-agent/aiHistory.service.js';
  * /api/v1/jobs/deadline-scan (Vercel, tempat in-process cron tidak hidup).
  */
 export async function runDeadlineScan() {
-    const hasil = { sewa: false, peminjaman: false, izinExpired: false, notifPruned: false, revisionImagesPurged: false, aiHistoryPruned: false };
+    const hasil = { sewa: false, peminjaman: false, izinExpired: false, notifPruned: false, revisionImagesPurged: false, aiHistoryPruned: false, aiAttachmentsPruned: false };
 
     try {
         const service = new StaffAlatService();
@@ -60,6 +61,13 @@ export async function runDeadlineScan() {
         hasil.aiHistoryPruned = true;
     } catch (err) {
         logger.error({ err }, 'Expired AI conversations prune failed');
+    }
+
+    try {
+        await new AiAttachmentService().pruneExpired();
+        hasil.aiAttachmentsPruned = true;
+    } catch (err) {
+        logger.error({ err }, 'Expired AI attachments prune failed');
     }
 
     return hasil;
