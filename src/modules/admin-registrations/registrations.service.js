@@ -1,7 +1,7 @@
 import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
-import { NotFoundError, ConflictError, ValidationError } from '../../shared/errors.js';
-import { sendApprovalMagicLink } from '../../shared/email.service.js';
+import { NotFoundError, ConflictError } from '../../shared/errors.js';
+import { sendApprovalMagicLink, sendSignupVerificationEmail } from '../../shared/email.service.js';
 import { invalidateUserCache } from '../../middleware/authGuard.js';
 import { auditAdmin } from '../../shared/audit.js';
 import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
@@ -69,10 +69,16 @@ export class RegistrationsService {
             );
         }
 
-        if (!registration.email_verified) {
-            throw new ValidationError([
-                { field: 'email', message: 'Email belum diverifikasi. Minta anggota memverifikasi emailnya terlebih dahulu.' },
-            ]);
+        // Jika email belum terverifikasi (misal email terhambat/limit mailer), admin aktif bisa langsung memverifikasi sekaligus menyetujui.
+        const verifiedByAdmin = !registration.email_verified;
+        if (verifiedByAdmin) {
+            const { error: confirmErr } = await supabaseAdmin.auth.admin.updateUserById(userId, {
+                email_confirm: true,
+            });
+            if (confirmErr) {
+                logger.error({ userId, msg: confirmErr.message }, 'Gagal memverifikasi email pendaftar secara manual');
+                throw confirmErr;
+            }
         }
 
         const { data, error } = await supabaseAdmin.rpc('approve_registration', {
@@ -106,16 +112,43 @@ export class RegistrationsService {
         await auditAdmin.action(
             adminId,
             'registration.approve',
-            { userId, nomor_induk: result.nomor_induk, emailSent: email.sent },
+            { userId, nomor_induk: result.nomor_induk, emailSent: email.sent, verifiedByAdmin },
             'warning'
         );
 
         return {
             ...result,
+            verified_by_admin: verifiedByAdmin,
             email_sent: email.sent,
             email_note: email.sent
                 ? null
                 : 'Akun sudah aktif, tetapi email tidak terkirim. Anggota tetap bisa login dengan email dan password.',
+        };
+    }
+
+    async resendVerification(userId, adminId) {
+        const registration = await this.getById(userId);
+        if (registration.status !== 'pending') {
+            throw new ConflictError(`Pendaftaran ini sudah berstatus "${registration.status}".`);
+        }
+        if (registration.email_verified) {
+            throw new ConflictError('Email pendaftar ini sudah terverifikasi.');
+        }
+
+        const res = await sendSignupVerificationEmail(registration.email);
+
+        await auditAdmin.action(
+            adminId,
+            'registration.resend_verification',
+            { userId, email: registration.email, sent: res.sent },
+            'info'
+        );
+
+        return {
+            id: userId,
+            email: registration.email,
+            sent: res.sent,
+            reason: res.sent ? null : res.reason,
         };
     }
 

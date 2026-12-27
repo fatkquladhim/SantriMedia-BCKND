@@ -10,6 +10,13 @@ export const registerValidation = [
         .withMessage('Kata sandi minimal 8 karakter'),
 ];
 
+export const resendVerificationValidation = [
+    body('email')
+        .isEmail()
+        .normalizeEmail({ gmail_remove_dots: false })
+        .withMessage('Email tidak valid'),
+];
+
 export const loginValidation = [
     body('email')
         .isEmail()

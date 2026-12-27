@@ -33,6 +33,16 @@ export const approve = async (req, res, next) => {
     } catch (err) { next(err); }
 };
 
+export const resendVerification = async (req, res, next) => {
+    try {
+        const result = await registrationsService.resendVerification(req.params.id, req.user.id);
+        const msg = result.sent
+            ? `Email verifikasi berhasil dikirim ulang ke ${result.email}.`
+            : `Email verifikasi gagal dikirim (${result.reason || 'batas kirim tercapai'}). Anda bisa langsung klik Verifikasi & Setujui.`;
+        return ApiResponse.success(res, result, msg);
+    } catch (err) { next(err); }
+};
+
 export const reject = async (req, res, next) => {
     try {
         const result = await registrationsService.reject(

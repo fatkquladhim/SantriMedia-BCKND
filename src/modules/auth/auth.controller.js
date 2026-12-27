@@ -13,6 +13,16 @@ export const register = async (req, res, next) => {
     } catch (err) { next(err); }
 };
 
+export const resendVerification = async (req, res, next) => {
+    try {
+        const result = await authService.resendVerification({ email: req.body.email });
+        const msg = result.sent
+            ? 'Jika email terdaftar dan belum terverifikasi, tautan verifikasi baru telah dikirim. Cek kotak masuk atau folder Spam.'
+            : 'Pengiriman email sedang dibatasi oleh server email. Silakan coba beberapa menit lagi atau hubungi Admin untuk verifikasi langsung.';
+        return ApiResponse.success(res, result, msg);
+    } catch (err) { next(err); }
+};
+
 export const login = async (req, res, next) => {
     try {
         const result = await authService.login({

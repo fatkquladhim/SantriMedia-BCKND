@@ -5,11 +5,6 @@ import { logger } from './logger.js';
 /**
  * Kirim magic link memakai email bawaan Supabase.
  *
- * Email bawaan Supabase HANYA bisa mengirim template yang sudah
- * ditentukan (konfirmasi, pemulihan, magic link, undangan). Kita
- * memakainya lewat jalur magic link, lalu NIS ditampilkan di aplikasi
- * pada halaman profil.
- *
  * Kegagalan pengiriman tidak boleh membatalkan persetujuan admin,
  * karena akun sudah aktif dan pengguna tetap bisa login dengan
  * email + password seperti biasa.
@@ -33,10 +28,30 @@ export async function sendApprovalMagicLink(email) {
 }
 
 /**
- * Kirim email verifikasi saat pendaftaran.
- * Memakai email konfirmasi bawaan Supabase, jadi cukup
- * mendaftarkan user dengan email_confirm: false.
+ * Kirim ulang email verifikasi signup melalui Supabase Auth.
  */
-export function buildVerificationNotice() {
-    return 'Pendaftaran berhasil. Silakan buka email Anda dan verifikasi terlebih dahulu sebelum menunggu persetujuan admin.';
+export async function sendSignupVerificationEmail(email) {
+    const redirectTo = env.authCallbackUrl;
+    const authClient = createAnonClient();
+
+    const { error } = await authClient.auth.resend({
+        type: 'signup',
+        email,
+        options: { emailRedirectTo: redirectTo },
+    });
+
+    if (error) {
+        logger.warn({ email, msg: error.message }, 'Gagal mengirim ulang email verifikasi');
+        return { sent: false, reason: error.message };
+    }
+
+    logger.info({ email }, 'Email verifikasi pendaftaran terkirim ulang');
+    return { sent: true };
+}
+
+export function buildVerificationNotice(emailSent = true) {
+    if (!emailSent) {
+        return 'Pendaftaran berhasil dan masuk antrean admin. Pengiriman email verifikasi sedang terkendala batas kirim, silakan klik Kirim Ulang atau minta Admin memverifikasi langsung.';
+    }
+    return 'Pendaftaran berhasil. Silakan buka email Anda (cek juga folder Spam) dan klik tautan verifikasi sebelum menunggu persetujuan admin.';
 }

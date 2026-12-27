@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
 import { supabaseAdmin, createAnonClient } from '../../config/supabase.js';
+import { env } from '../../config/environment.js';
 import { logger } from '../../shared/logger.js';
 import { auditAuth, auditData } from '../../shared/audit.js';
 import { ConflictError, UnauthorizedError, ValidationError } from '../../shared/errors.js';
-import { buildVerificationNotice } from '../../shared/email.service.js';
+import { buildVerificationNotice, sendSignupVerificationEmail } from '../../shared/email.service.js';
 import { invalidateUserCache } from '../../middleware/authGuard.js';
+
+const EMAIL_RATE_LIMIT_RE = /rate.?limit|over_email|smtp|sending confirmation|error sending/i;
 
 export class AuthService {
     /**
@@ -58,43 +61,90 @@ export class AuthService {
             throw new ConflictError('Email ini sudah terdaftar. Silakan masuk atau hubungi admin.');
         }
 
-        const { data, error } = await supabaseAdmin.auth.admin.createUser({
+        // Pakai auth.signUp (bukan admin.createUser) agar Supabase benar-benar mengirim email verifikasi.
+        const authClient = createAnonClient();
+        let createdUser = null;
+        let emailSent = false;
+
+        const { data: signUpData, error: signUpError } = await authClient.auth.signUp({
             email,
             password,
-            email_confirm: false, // menunggu klik verifikasi di email
+            options: { emailRedirectTo: env.authCallbackUrl },
         });
 
-        if (error) {
-            //OTP9/email sudah ada tapi tidak terkonfirmasi
-            if (/already been registered|already exists/i.test(error.message || '')) {
+        if (signUpError) {
+            if (/already been registered|already exists/i.test(signUpError.message || '')) {
                 throw new ConflictError('Email ini sudah terdaftar. Silakan masuk atau hubungi admin.');
             }
-            logger.error({ email, msg: error.message }, 'Gagal membuat user');
-            throw error;
+            if (!EMAIL_RATE_LIMIT_RE.test(signUpError.message || '')) {
+                logger.error({ email, msg: signUpError.message }, 'Gagal mendaftarkan user via signUp');
+                throw signUpError;
+            }
+
+            // Fallback bila batas kirim email bawaan Supabase tercapai: tetap buat akun agar Admin bisa verifikasi manual.
+            logger.warn({ email, msg: signUpError.message }, 'Email verifikasi terkena batas kirim; fallback ke createUser');
+            const { data: fallbackData, error: fallbackError } = await supabaseAdmin.auth.admin.createUser({
+                email,
+                password,
+                email_confirm: false,
+            });
+            if (fallbackError) {
+                if (/already been registered|already exists/i.test(fallbackError.message || '')) {
+                    throw new ConflictError('Email ini sudah terdaftar. Silakan masuk atau hubungi admin.');
+                }
+                logger.error({ email, msg: fallbackError.message }, 'Gagal membuat user (fallback)');
+                throw fallbackError;
+            }
+            createdUser = fallbackData.user;
+            emailSent = false;
+        } else {
+            // Supabase mengembalikan identities=[] tanpa error jika email sudah ada di auth.users.
+            if (!signUpData?.user || (Array.isArray(signUpData.user.identities) && signUpData.user.identities.length === 0)) {
+                throw new ConflictError('Email ini sudah terdaftar. Silakan masuk atau hubungi admin.');
+            }
+            createdUser = signUpData.user;
+            emailSent = Boolean(signUpData.user.confirmation_sent_at || signUpData.user.email_confirmed_at);
         }
 
         // Profil dibuat otomatis oleh trigger handle_new_user.
         const { data: profile } = await supabaseAdmin
             .from('profiles')
             .select('id, email, status, email_verified, created_at')
-            .eq('id', data.user.id)
+            .eq('id', createdUser.id)
             .single();
 
         await auditData.create(
-            data.user.id,
+            createdUser.id,
             'user',
             'profile',
             profile?.id,
-            { email, status: profile?.status }
+            { email, status: profile?.status, email_sent: emailSent }
         );
 
-        logger.info({ userId: data.user.id }, 'Pendaftaran baru menunggu persetujuan');
+        logger.info({ userId: createdUser.id, emailSent }, 'Pendaftaran baru menunggu persetujuan');
 
         return {
             email,
             status: profile?.status || 'pending',
-            notice: buildVerificationNotice(),
+            email_sent: emailSent,
+            notice: buildVerificationNotice(emailSent),
         };
+    }
+
+    async resendVerification({ email }) {
+        const { data: profile } = await supabaseAdmin
+            .from('profiles')
+            .select('id, status, email_verified')
+            .eq('email', email)
+            .maybeSingle();
+
+        // Respons netral untuk mencegah enumerasi email terdaftar.
+        if (!profile || profile.status !== 'pending' || profile.email_verified) {
+            return { sent: true };
+        }
+
+        const res = await sendSignupVerificationEmail(email);
+        return { sent: res.sent, reason: res.sent ? undefined : res.reason };
     }
 
     /**
