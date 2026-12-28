@@ -233,6 +233,19 @@ export class AssistantService {
         const nowIso = new Date().toISOString();
         const twoWeeksIso = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
 
+        let agendasQuery = supabaseAdmin
+            .from('agendas')
+            .select('id, judul, kategori, mulai_at, lokasi, divisi_id')
+            .gte('mulai_at', nowIso)
+            .lte('mulai_at', twoWeeksIso)
+            .order('mulai_at', { ascending: true })
+            .limit(8);
+        if (!isAdmin) {
+            agendasQuery = user.divisi_id
+                ? agendasQuery.or(`divisi_id.is.null,divisi_id.eq.${user.divisi_id}`)
+                : agendasQuery.is('divisi_id', null);
+        }
+
         const basePromises = [
             supabaseAdmin
                 .from('tasks')
@@ -241,13 +254,7 @@ export class AssistantService {
                 .in('status', ['todo', 'in_progress', 'review'])
                 .order('deadline', { ascending: true, nullsFirst: false })
                 .limit(10),
-            supabaseAdmin
-                .from('agendas')
-                .select('id, judul, kategori, mulai_at, lokasi')
-                .gte('mulai_at', nowIso)
-                .lte('mulai_at', twoWeeksIso)
-                .order('mulai_at', { ascending: true })
-                .limit(8),
+            agendasQuery,
             supabaseAdmin
                 .from('peminjaman_alat')
                 .select('id, status, estimasi_kembali, alat:alat_id(nama)')
@@ -279,6 +286,10 @@ export class AssistantService {
         if (isAdmin || perms.has('ketua_divisi')) {
             const divisiIds = isAdmin ? null : resolveKetuaDivisiIds(user);
             extraFetches.push((async () => {
+                if (divisiIds && divisiIds.length === 0) {
+                    context.tugas_aktif_tim = [];
+                    return;
+                }
                 let q = supabaseAdmin
                     .from('tasks')
                     .select('id, judul, status, priority, deadline, assigned_user:assigned_to(full_name)')
@@ -570,7 +581,7 @@ export class AssistantService {
             },
         ]);
 
-        await auditAI.recommendation('assistant_chat', user.id, {
+        await auditAI.recommendation(user.id, 'assistant_chat', {
             role: caps.role_label,
             promptLength: cleanMessage.length,
             provider: usedProvider?.label || null,

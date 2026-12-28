@@ -24,9 +24,11 @@ async function flushAuditBuffer() {
     try {
         const { error } = await supabaseAdmin.from('audit_log').insert(toInsert);
         if (error) {
-            logger.error({ error, count: toInsert.length }, 'Failed to write audit logs');
-            // Re-add to buffer for retry (with limit to prevent memory leak)
-            if (auditBuffer.length < 10000) {
+            const pgCode = String(error.code || '');
+            const isPermanentDataError = pgCode.startsWith('22') || pgCode.startsWith('23');
+            logger.error({ error, count: toInsert.length, dropped: isPermanentDataError }, 'Failed to write audit logs');
+            // Jangan re-queue error tipe/constraint permanen (22xxx/23xxx) agar satu baris rusak tidak meracuni antrean log.
+            if (!isPermanentDataError && auditBuffer.length < 10000) {
                 auditBuffer.unshift(...toInsert);
             }
         }

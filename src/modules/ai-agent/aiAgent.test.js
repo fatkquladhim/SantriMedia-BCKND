@@ -3,9 +3,11 @@ import test from 'node:test';
 import { chatCompletionWithFallback } from '../../config/openrouter.js';
 import { maskApiKey } from './aiRouter.service.js';
 import { AI_HISTORY_RETENTION_DAYS, buildConversationTitle } from './aiHistory.service.js';
-import { getAllowedToolsForUser, buildOpenAiToolSchemas } from './aiTools.service.js';
+import { getAllowedToolsForUser, buildOpenAiToolSchemas, getToolDefinition } from './aiTools.service.js';
 import { buildKangAhmadSystemPrompt, normalizeAiPreferences } from './assistant.service.js';
 import { AI_ATTACHMENT_RETENTION_DAYS, isValidAiAttachmentFile } from './aiAttachment.service.js';
+import { TasksService } from '../tasks/tasks.service.js';
+import { getAuthAttemptKey } from '../../middleware/rateLimiter.js';
 
 test('chatCompletionWithFallback fails over on 429 and skips cooling-down candidates first', async () => {
     const calls = [];
@@ -198,4 +200,55 @@ test('chatCompletionWithFallback degrades multimodal image payload for text-only
     assert.equal(sawStringContent, true);
     assert.equal(res.vision_degraded, true);
     assert.equal(res.content, 'Balasan teks fallback');
+});
+
+test('AI tools enforce state-machine and block self-approval (SEC-01 & SEC-02)', async () => {
+    const origGetById = TasksService.prototype.getById;
+    const taskUuid = '11111111-1111-4111-8111-111111111111';
+    const ketuaUser = {
+        id: '22222222-2222-4222-8222-222222222222',
+        base_role: 'user',
+        divisi_id: '33333333-3333-4333-8333-333333333333',
+        dynamic_permissions: ['ketua_divisi'],
+    };
+
+    try {
+        // SEC-01: completed task must not transition back to review
+        TasksService.prototype.getById = async () => ({
+            id: taskUuid,
+            judul: 'Tugas Selesai',
+            assigned_to: ketuaUser.id,
+            divisi_id: ketuaUser.divisi_id,
+            status: 'done',
+        });
+        const updateTool = getToolDefinition('update_my_task_status');
+        await assert.rejects(
+            () => updateTool.execute(ketuaUser, { task_id: taskUuid, status: 'review' }),
+            /tidak dapat diubah lagi/i
+        );
+
+        // SEC-02: ketua_divisi must not approve their own assigned task
+        TasksService.prototype.getById = async () => ({
+            id: taskUuid,
+            judul: 'Tugas Milik Ketua',
+            assigned_to: ketuaUser.id,
+            divisi_id: ketuaUser.divisi_id,
+            status: 'review',
+        });
+        const reviewTool = getToolDefinition('review_task');
+        await assert.rejects(
+            () => reviewTool.execute(ketuaUser, { task_id: taskUuid, decision: 'approve' }),
+            /tidak dapat menyetujui atau merevisi tugas milik sendiri/i
+        );
+    } finally {
+        TasksService.prototype.getById = origGetById;
+    }
+});
+
+test('authLimiter keys by IP + normalized email so shared NAT users do not collide', () => {
+    const k1 = getAuthAttemptKey({ ip: '203.0.113.10', body: { email: 'Santri1@gmail.com' } });
+    const k2 = getAuthAttemptKey({ ip: '203.0.113.10', body: { email: 'santri2@gmail.com' } });
+    const k1Again = getAuthAttemptKey({ ip: '203.0.113.10', body: { email: '  santri1@gmail.com ' } });
+    assert.notEqual(k1, k2);
+    assert.equal(k1, k1Again);
 });

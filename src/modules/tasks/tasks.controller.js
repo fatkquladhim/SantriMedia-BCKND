@@ -203,6 +203,9 @@ export const update = async (req, res, next) => {
                 throw new ForbiddenError('Anda tidak berwenang mengelola tugas di divisi ini.');
             }
         }
+        if (task.status === 'done') {
+            throw new ConflictError('Tugas yang sudah selesai tidak dapat diubah lagi agar histori poin dan portofolio tetap terjaga.');
+        }
         const { judul, deskripsi, assigned_to, divisi_id, priority, scheduled_at, deadline, poin } = req.body;
         const targetDivisionId = divisi_id === undefined ? task.divisi_id : divisi_id;
         if (req.user.base_role !== 'admin' && !hasTaskDivisionPermission(req.user, targetDivisionId)) {

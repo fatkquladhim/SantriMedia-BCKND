@@ -161,7 +161,8 @@ const TOOL_CATALOG = [
                 .limit(30);
             if (user.base_role !== 'admin') {
                 const divIds = resolveKetuaDivisiIds(user);
-                if (divIds.length > 0) q = q.in('divisi_id', divIds);
+                if (divIds.length === 0) return { members: [] };
+                q = q.in('divisi_id', divIds);
             }
             const clean = sanitizePostgrestFilter(args?.query || '');
             if (clean) q = q.ilike('full_name', `%${clean}%`);
@@ -189,7 +190,8 @@ const TOOL_CATALOG = [
                 .limit(25);
             if (user.base_role !== 'admin') {
                 const divIds = resolveKetuaDivisiIds(user);
-                if (divIds.length > 0) q = q.in('divisi_id', divIds);
+                if (divIds.length === 0) return { tasks: [] };
+                q = q.in('divisi_id', divIds);
             }
             if (args?.status) q = q.eq('status', String(args.status));
             else q = q.in('status', ['todo', 'in_progress', 'review']);
@@ -280,9 +282,27 @@ const TOOL_CATALOG = [
             if (task.assigned_to !== user.id) {
                 throw new ForbiddenError('Anda hanya boleh mengubah status tugas milik sendiri.');
             }
+            if (task.status === 'done' || task.status === 'cancelled') {
+                throw new ConflictError(`Tugas "${task.judul}" sudah berstatus "${task.status}" dan tidak dapat diubah lagi.`);
+            }
+            if (status === 'in_progress' && task.status !== 'todo') {
+                throw new ConflictError(`Tugas "${task.judul}" hanya dapat dimulai dari status "todo" (saat ini: "${task.status}").`);
+            }
+            if (status === 'review' && task.status !== 'in_progress') {
+                throw new ConflictError(`Tugas "${task.judul}" harus berstatus "in_progress" sebelum dikirim untuk review (saat ini: "${task.status}").`);
+            }
+            if (task.scheduled_at && new Date(task.scheduled_at).getTime() > Date.now()) {
+                throw new ConflictError('Tugas ini dijadwalkan di masa mendatang dan belum dapat dikerjakan.');
+            }
             if (status === 'review' && args.evidence_url) {
+                const rawUrl = String(args.evidence_url).trim();
+                let parsedUrl;
+                try { parsedUrl = new URL(rawUrl); } catch { parsedUrl = null; }
+                if (!parsedUrl || parsedUrl.protocol !== 'https:') {
+                    throw new AppError('URL hasil karya harus menggunakan HTTPS yang valid.', 400);
+                }
                 const updated = await tasksService.submitEvidence(taskId, user.id, {
-                    evidenceUrl: String(args.evidence_url).trim(),
+                    evidenceUrl: rawUrl,
                     evidenceNote: args.evidence_note ? String(args.evidence_note).trim() : null,
                     currentTask: task,
                 });
@@ -452,6 +472,9 @@ const TOOL_CATALOG = [
             const taskId = assertUuid(args.task_id, 'task_id');
             const task = await tasksService.getById(taskId);
             if (user.base_role !== 'admin') {
+                if (task.assigned_to === user.id) {
+                    throw new ForbiddenError('Anda tidak dapat menyetujui atau merevisi tugas milik sendiri; tunggu verifikasi Admin.');
+                }
                 const allowedDivIds = resolveKetuaDivisiIds(user);
                 if (!task.divisi_id || !allowedDivIds.includes(task.divisi_id)) {
                     throw new ForbiddenError('Anda hanya dapat mereview tugas di divisi Anda.');
@@ -726,48 +749,66 @@ export class AiToolsService {
 
     async confirmAction(user, actionId) {
         const cleanId = assertUuid(actionId, 'actionId');
-        const { data: action, error: findErr } = await supabaseAdmin
+        const nowIso = new Date().toISOString();
+
+        // Klaim atomik 'pending' -> 'executing' sebelum menjalankan tool.execute() untuk mencegah TOCTOU eksekusi ganda.
+        const { data: claimed, error: claimErr } = await supabaseAdmin
             .from('ai_pending_actions')
-            .select('*')
+            .update({ status: 'executing' })
             .eq('id', cleanId)
             .eq('user_id', user.id)
+            .eq('status', 'pending')
+            .gt('expires_at', nowIso)
+            .select('*')
             .maybeSingle();
-        if (findErr) throw findErr;
-        if (!action) throw new NotFoundError('Aksi konfirmasi AI');
-        if (action.status !== 'pending') {
-            throw new ConflictError(`Aksi ini sudah berstatus "${action.status}".`);
+        if (claimErr) throw claimErr;
+
+        if (!claimed) {
+            const { data: existing, error: findErr } = await supabaseAdmin
+                .from('ai_pending_actions')
+                .select('id, status, expires_at')
+                .eq('id', cleanId)
+                .eq('user_id', user.id)
+                .maybeSingle();
+            if (findErr) throw findErr;
+            if (!existing) throw new NotFoundError('Aksi konfirmasi AI');
+            if (existing.status === 'pending' && Date.parse(existing.expires_at) <= Date.now()) {
+                await supabaseAdmin
+                    .from('ai_pending_actions')
+                    .update({ status: 'expired', resolved_at: nowIso })
+                    .eq('id', cleanId)
+                    .eq('status', 'pending');
+                throw new ConflictError('Konfirmasi aksi sudah kedaluwarsa (melebihi 15 menit). Minta AI mengusulkan ulang.');
+            }
+            throw new ConflictError(`Aksi ini sudah berstatus "${existing.status}".`);
         }
 
-        const nowIso = new Date().toISOString();
-        if (Date.parse(action.expires_at) <= Date.now()) {
+        const tool = TOOL_MAP.get(claimed.tool_name);
+        if (!tool || tool.kind !== 'write' || !hasRole(user, tool.permission)) {
             await supabaseAdmin
                 .from('ai_pending_actions')
-                .update({ status: 'expired', resolved_at: nowIso })
-                .eq('id', cleanId);
-            throw new ConflictError('Konfirmasi aksi sudah kedaluwarsa (melebihi 15 menit). Minta AI mengusulkan ulang.');
-        }
-
-        const tool = TOOL_MAP.get(action.tool_name);
-        if (!tool || tool.kind !== 'write' || !hasRole(user, tool.permission)) {
+                .update({ status: 'failed', result: { error: 'Izin peran tidak mencukupi' }, resolved_at: nowIso })
+                .eq('id', cleanId)
+                .eq('status', 'executing');
             throw new ForbiddenError('Izin peran Anda tidak lagi mencukupi untuk menjalankan aksi ini.');
         }
 
         try {
-            const result = await tool.execute(user, action.arguments || {});
+            const result = await tool.execute(user, claimed.arguments || {});
             const { data: updated, error: updErr } = await supabaseAdmin
                 .from('ai_pending_actions')
                 .update({
                     status: 'executed',
                     result,
-                    resolved_at: nowIso,
+                    resolved_at: new Date().toISOString(),
                 })
                 .eq('id', cleanId)
-                .eq('status', 'pending')
+                .eq('status', 'executing')
                 .select('*')
                 .single();
             if (updErr) throw updErr;
 
-            await auditAI.recommendation(`action_executed:${action.tool_name}`, user.id, {
+            await auditAI.recommendation(user.id, `action_executed:${claimed.tool_name}`, {
                 actionId: cleanId,
                 via_ai: true,
             }).catch((err) => logger.warn({ msg: err?.message }, 'Audit AI action failed'));
@@ -779,9 +820,10 @@ export class AiToolsService {
                 .update({
                     status: 'failed',
                     result: { error: err?.message || 'Eksekusi gagal' },
-                    resolved_at: nowIso,
+                    resolved_at: new Date().toISOString(),
                 })
-                .eq('id', cleanId);
+                .eq('id', cleanId)
+                .eq('status', 'executing');
             throw err;
         }
     }

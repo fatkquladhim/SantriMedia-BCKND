@@ -5,6 +5,7 @@ import { verifyJWT } from '../shared/jwtVerify.js';
 // shortcut: in-memory cache is per-instance on serverless; 15s TTL limits revocation lag until a shared cache is added.
 const userCache = new Map();
 const USER_CACHE_TTL_MS = 15 * 1000;
+const USER_CACHE_MAX_SIZE = 1000;
 
 function getCachedUser(userId) {
     const entry = userCache.get(userId);
@@ -13,11 +14,20 @@ function getCachedUser(userId) {
         userCache.delete(userId);
         return null;
     }
+    // LRU touch: pindahkan ke posisi terbaru agar entri aktif tidak ikut tergusur.
+    userCache.delete(userId);
+    userCache.set(userId, entry);
     return entry.user;
 }
 
 function setCachedUser(userId, user) {
-    if (userCache.size > 1000) userCache.clear();
+    if (userCache.has(userId)) {
+        userCache.delete(userId);
+    } else if (userCache.size >= USER_CACHE_MAX_SIZE) {
+        // Evict 1 entri tertua saja (LRU) daripada clear() seluruh cache (anti cache stampede).
+        const oldestKey = userCache.keys().next().value;
+        if (oldestKey !== undefined) userCache.delete(oldestKey);
+    }
     userCache.set(userId, { user, cachedAt: Date.now() });
 }
 
