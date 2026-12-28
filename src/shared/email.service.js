@@ -53,5 +53,5 @@ export function buildVerificationNotice(emailSent = true) {
     if (!emailSent) {
         return 'Pendaftaran berhasil dan masuk antrean admin. Pengiriman email verifikasi sedang terkendala batas kirim, silakan klik Kirim Ulang atau minta Admin memverifikasi langsung.';
     }
-    return 'Pendaftaran berhasil. Silakan buka email Anda (cek juga folder Spam) dan klik tautan verifikasi sebelum menunggu persetujuan admin.';
+    return 'Permintaan pendaftaran diterima. Jika email belum terdaftar, silakan buka email Anda (cek juga folder Spam) dan klik tautan verifikasi sebelum menunggu persetujuan admin. Jika akun sudah ada, silakan langsung masuk.';
 }

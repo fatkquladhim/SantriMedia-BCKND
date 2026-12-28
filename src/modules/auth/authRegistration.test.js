@@ -50,7 +50,40 @@ test('RegistrationsService.approve auto-confirms unverified email before activat
     }
 });
 
+import { AuthService } from './auth.service.js';
+
 test('buildVerificationNotice differentiates sent vs rate-limited email states', () => {
     assert.match(buildVerificationNotice(true), /folder Spam/i);
     assert.match(buildVerificationNotice(false), /Kirim Ulang|Admin/i);
+});
+
+test('AuthService.register returns uniform neutral response for already-registered email (anti-enumeration)', async () => {
+    const service = new AuthService();
+    const origCheck = service.checkLeakedPassword;
+    const origFrom = supabaseAdmin.from;
+
+    service.checkLeakedPassword = async () => {};
+    supabaseAdmin.from = (table) => {
+        if (table === 'profiles') {
+            return {
+                select: () => ({
+                    eq: () => ({
+                        maybeSingle: async () => ({ data: { id: 'existing-id', status: 'active' }, error: null }),
+                    }),
+                }),
+            };
+        }
+        return origFrom.call(supabaseAdmin, table);
+    };
+
+    try {
+        const res = await service.register({ email: 'sudah-ada@example.com', password: 'StrongPassword99!' });
+        assert.equal(res.email, 'sudah-ada@example.com');
+        assert.equal(res.status, 'pending');
+        assert.equal(res.email_sent, true);
+        assert.equal(res.notice, buildVerificationNotice(true));
+    } finally {
+        service.checkLeakedPassword = origCheck;
+        supabaseAdmin.from = origFrom;
+    }
 });

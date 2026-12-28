@@ -3,7 +3,7 @@ import { supabaseAdmin, createAnonClient } from '../../config/supabase.js';
 import { env } from '../../config/environment.js';
 import { logger } from '../../shared/logger.js';
 import { auditAuth, auditData } from '../../shared/audit.js';
-import { ConflictError, UnauthorizedError, ValidationError } from '../../shared/errors.js';
+import { UnauthorizedError, ValidationError } from '../../shared/errors.js';
 import { buildVerificationNotice, sendSignupVerificationEmail } from '../../shared/email.service.js';
 import { invalidateUserCache } from '../../middleware/authGuard.js';
 
@@ -51,6 +51,13 @@ export class AuthService {
     async register({ email, password }) {
         await this.checkLeakedPassword(password);
 
+        const neutralExistingResponse = () => ({
+            email,
+            status: 'pending',
+            email_sent: true,
+            notice: buildVerificationNotice(true),
+        });
+
         const { data: existing } = await supabaseAdmin
             .from('profiles')
             .select('id, status')
@@ -58,7 +65,8 @@ export class AuthService {
             .maybeSingle();
 
         if (existing) {
-            throw new ConflictError('Email ini sudah terdaftar. Silakan masuk atau hubungi admin.');
+            logger.info({ email }, 'Pendaftaran ulang untuk email terdaftar dikembalikan secara netral');
+            return neutralExistingResponse();
         }
 
         // Pakai auth.signUp (bukan admin.createUser) agar Supabase benar-benar mengirim email verifikasi.
@@ -74,7 +82,8 @@ export class AuthService {
 
         if (signUpError) {
             if (/already been registered|already exists/i.test(signUpError.message || '')) {
-                throw new ConflictError('Email ini sudah terdaftar. Silakan masuk atau hubungi admin.');
+                logger.info({ email }, 'Pendaftaran ulang (signUp) dikembalikan secara netral');
+                return neutralExistingResponse();
             }
             if (!EMAIL_RATE_LIMIT_RE.test(signUpError.message || '')) {
                 logger.error({ email, msg: signUpError.message }, 'Gagal mendaftarkan user via signUp');
@@ -90,7 +99,8 @@ export class AuthService {
             });
             if (fallbackError) {
                 if (/already been registered|already exists/i.test(fallbackError.message || '')) {
-                    throw new ConflictError('Email ini sudah terdaftar. Silakan masuk atau hubungi admin.');
+                    logger.info({ email }, 'Pendaftaran ulang (fallback) dikembalikan secara netral');
+                    return neutralExistingResponse();
                 }
                 logger.error({ email, msg: fallbackError.message }, 'Gagal membuat user (fallback)');
                 throw fallbackError;
@@ -100,7 +110,8 @@ export class AuthService {
         } else {
             // Supabase mengembalikan identities=[] tanpa error jika email sudah ada di auth.users.
             if (!signUpData?.user || (Array.isArray(signUpData.user.identities) && signUpData.user.identities.length === 0)) {
-                throw new ConflictError('Email ini sudah terdaftar. Silakan masuk atau hubungi admin.');
+                logger.info({ email }, 'Pendaftaran ulang (identities kosong) dikembalikan secara netral');
+                return neutralExistingResponse();
             }
             createdUser = signUpData.user;
             emailSent = Boolean(signUpData.user.confirmation_sent_at || signUpData.user.email_confirmed_at);
