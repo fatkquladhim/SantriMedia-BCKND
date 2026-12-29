@@ -13,6 +13,25 @@ function getScopedDivisionId(user) {
     return permTarget || user?.divisi_id || null;
 }
 
+export const leaderboard = async (req, res, next) => {
+    try {
+        const { page, limit } = parsePagination(req.query);
+        const { timeframe, from, to, divisi_id, grade, search } = req.query;
+        const result = await usersService.getLeaderboard({
+            timeframe: timeframe || 'all',
+            from: from || null,
+            to: to || null,
+            divisiId: divisi_id || null,
+            grade: grade || null,
+            search: search || null,
+            page,
+            limit,
+            requesterId: req.user?.base_role === 'admin' ? null : req.user?.id,
+        });
+        return ApiResponse.success(res, result);
+    } catch (err) { next(err); }
+};
+
 export const list = async (req, res, next) => {
     try {
         const { page, limit, offset } = parsePagination(req.query);

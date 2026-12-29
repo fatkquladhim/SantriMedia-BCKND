@@ -132,6 +132,12 @@ export function getUserAiCapabilities(user) {
             prompt: 'Tampilkan daftar peminjaman alat yang masih menunggu persetujuan agar saya bisa proses.',
         });
     }
+    if (hasSdm) {
+        quickPrompts.push({
+            label: 'Evaluasi & nilai SDM bulan ini',
+            prompt: 'Tampilkan ringkasan kinerja SDM bulan ini dan bantu siapkan penilaian grade A-E untuk anggota yang belum dinilai.',
+        });
+    }
     if (isAdmin) {
         quickPrompts.push({
             label: 'Ringkasan eksekutif hari ini',
@@ -144,18 +150,18 @@ export function getUserAiCapabilities(user) {
         server_key_configured: hasServerAiKey(),
         retention_days: 30,
         scope_summary: isAdmin
-            ? 'Akses penuh seluruh operasional pesantren (baca & ubah data dengan konfirmasi)'
+            ? 'Akses penuh seluruh operasional pesantren: tugas, agenda, izin, inventaris, kas alat, sosmed, SDM, pendaftar, divisi, & RBAC'
             : hasKetua
-                ? 'Data pribadi + operasional divisi Anda (bisa buat tugas, ACC/revisi, & kelola agenda)'
+                ? 'Data pribadi + operasional divisi Anda (buat/edit/batal tugas, ACC dengan skor 1-100 & grade A-E, kelola agenda)'
                 : hasStafAlat
-                    ? 'Data pribadi + inventaris & peminjaman alat (bisa proses peminjaman & kondisi alat)'
+                    ? 'Data pribadi + manajemen alat lengkap (approval pinjam, tambah/edit alat, pembayaran sewa, & buku kas)'
                     : hasSdm
-                        ? 'Data pribadi + ringkasan evaluasi anggota'
+                        ? 'Data pribadi + evaluasi SDM (ringkasan kinerja, input nilai 0-100 & grade A-E, serta publish penilaian)'
                         : hasStafSosmed
-                            ? 'Data pribadi + publikasi media sosial (bisa jadwalkan & tandai tayang karya)'
+                            ? 'Data pribadi + publikasi media sosial (antrean, arsip, jadwalkan & tandai tayang karya)'
                             : hasStafKantor
-                                ? 'Data pribadi + persetujuan izin malam (bisa ACC/tolak izin pending)'
-                                : 'Data pribadi Anda (bisa update status tugas, ajukan izin malam, & pinjam alat)',
+                                ? 'Data pribadi + persetujuan & riwayat izin malam (ACC/tolak izin pending)'
+                                : 'Data pribadi Anda (tugas, komentar chat, izin malam, pinjam alat, leaderboard, galeri, & nilai)',
         tools,
         write_tools: writeTools,
         quick_prompts: quickPrompts.slice(0, 6),
@@ -455,8 +461,8 @@ export class AssistantService {
         let usedProvider = null;
         let fallbackAttempts = [];
 
-        // Agentic tool loop: maksimal 3 iterasi untuk read tools; write tools langsung dijadikan pending confirmation.
-        for (let step = 0; step < 3; step++) {
+        // Agentic tool loop: maksimal 5 iterasi untuk read tools berantai; write tools langsung dijadikan pending confirmation.
+        for (let step = 0; step < 5; step++) {
             const completion = await aiRouter.complete(user.id, loopMessages, {
                 comboId,
                 providerConnectionId,

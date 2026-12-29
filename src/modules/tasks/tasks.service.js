@@ -59,7 +59,7 @@ export class TasksService {
         let query = supabaseAdmin
             .from('tasks')
             .select(
-                'id, judul, deskripsi, poin, awarded_points, point_note, evidence_url, evidence_file_id, evidence_mime_type, evidence_note, evidence_type, show_in_portfolio, completed_at, updated_at, social_media_status, social_media_url, social_media_platform, social_media_scheduled_at, social_media_published_at, assigned_to, assigned_name, assigned_user:assigned_to(id, full_name, avatar_url, nomor_induk), divisi:divisi_id(id, nama), publisher:social_media_published_by(id, full_name)',
+                'id, judul, deskripsi, poin, awarded_points, grade, point_note, evidence_url, evidence_file_id, evidence_mime_type, evidence_note, evidence_type, show_in_portfolio, completed_at, updated_at, social_media_status, social_media_url, social_media_platform, social_media_scheduled_at, social_media_published_at, assigned_to, assigned_name, assigned_user:assigned_to(id, full_name, avatar_url, nomor_induk), divisi:divisi_id(id, nama), publisher:social_media_published_by(id, full_name)',
                 { count: 'exact' }
             )
             .eq('status', 'done')
@@ -174,12 +174,14 @@ export class TasksService {
         return data;
     }
 
-    async updateStatus(id, status, userId, revisionNote = null, revisionAttachment = null) {
+    async updateStatus(id, status, userId, revisionNote = null, revisionAttachment = null, awardedPoints = null) {
         const currentTask = await this.getById(id);
         if (status === 'done') {
-            const { data: completed, error } = await supabaseAdmin.rpc('complete_task_and_credit_points', {
-                p_task_id: id,
-            });
+            const parsedScore = awardedPoints !== null && awardedPoints !== undefined && awardedPoints !== ''
+                ? Math.min(100, Math.max(1, Math.round(Number(awardedPoints))))
+                : null;
+            const rpcArgs = parsedScore !== null ? { p_task_id: id, p_score: parsedScore } : { p_task_id: id };
+            const { data: completed, error } = await supabaseAdmin.rpc('complete_task_and_credit_points', rpcArgs);
             if (error) {
                 logger.error({ err: error, taskId: id }, 'Atomic task completion failed');
                 throw new AppError('Tugas gagal diselesaikan. Tidak ada poin yang ditambahkan; silakan coba kembali.', 500);
@@ -195,6 +197,8 @@ export class TasksService {
                 judul: result.task_title,
                 assigned_to: result.assignee_id,
                 poin: result.awarded_points,
+                awarded_points: result.awarded_points,
+                grade: result.task_grade || null,
                 status: result.task_status,
                 completed_at: result.finished_at,
                 updated_at: result.task_updated_at,
@@ -222,20 +226,22 @@ export class TasksService {
                 }
             }
 
-            // Screenshot revisi tidak langsung dihapus saat ACC; dibersihkan otomatis oleh cron setelah 14 hari (2 minggu).
+            const scoreSummary = data.grade
+                ? `Grade ${data.grade} (+${data.poin} Poin)`
+                : (data.poin > 0 ? `+${data.poin} Poin` : 'Selesai');
 
             await this._insertSystemComment({
                 taskId: id,
                 authorId: userId,
                 commentType: 'approval',
-                body: `Hasil final versi #${Math.max(1, Number(currentTask.evidence_version || 1))} telah disetujui (ACC) dan ditambahkan ke portofolio (+${data.poin} Poin).`,
+                body: `Hasil final versi #${Math.max(1, Number(currentTask.evidence_version || 1))} telah disetujui (ACC) dan ditambahkan ke portofolio (${scoreSummary}).`,
             });
 
             try {
                 await notificationService.create({
                     userId: data.assigned_to,
                     title: 'Tugas Diverifikasi',
-                    message: `Kerja bagus! Tugas "${data.judul}" telah disetujui dan masuk ke Portofolio Anda (+${data.poin} Poin).`,
+                    message: `Kerja bagus! Tugas "${data.judul}" telah disetujui dan masuk ke Portofolio Anda (${scoreSummary}).`,
                     type: 'success',
                     link: `/dashboard/tasks/${id}`
                 });
@@ -243,7 +249,7 @@ export class TasksService {
                 logger.error({ err, taskId: id, userId: data.assigned_to }, 'Failed to send task completion notification');
             }
 
-            logger.info({ taskId: id, status, userId, points: data.poin }, 'Task status updated and points credited');
+            logger.info({ taskId: id, status, userId, points: data.poin, grade: data.grade }, 'Task status updated and points credited');
             return data;
         }
 

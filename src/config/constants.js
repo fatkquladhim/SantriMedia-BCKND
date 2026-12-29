@@ -26,7 +26,9 @@ export const PINJAM_ACTIVE_STATUSES = ['pending', 'approved', 'terlambat'];
 /** Batas peminjaman berjalan per member agar gudang tidak dikuasai satu orang. */
 export const MAX_AKTIF_PINJAMAN_PER_USER = 3;
 export const KONDISI_ALAT = ['baik', 'rusak_ringan', 'rusak_berat', 'maintenance', 'hilang'];
-export const GRADE_LEVELS = ['A', 'B', 'C', 'D'];
+export const GRADE_LEVELS = ['A', 'B', 'C', 'D', 'E'];
+export const TASK_POINT_MIN = 1;
+export const TASK_POINT_MAX = 100;
 
 export const PAGINATION = {
     DEFAULT_PAGE: 1,

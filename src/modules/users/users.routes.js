@@ -19,6 +19,7 @@ const pimpinanOrSdm = (req, res, next) => {
 };
 
 router.get('/', authGuard, pimpinanOrSdm, UsersController.list);
+router.get('/leaderboard', authGuard, UsersController.leaderboard);
 router.post('/', authGuard, roleGuard('admin'), validate(createUserValidation), UsersController.create);
 router.get('/:id', authGuard, pimpinanOrSdm, UsersController.getById);
 router.patch('/me', authGuard, validate(updateUserValidation), UsersController.updateMe);

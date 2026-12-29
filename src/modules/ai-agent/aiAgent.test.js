@@ -8,6 +8,7 @@ import { buildKangAhmadSystemPrompt, normalizeAiPreferences } from './assistant.
 import { AI_ATTACHMENT_RETENTION_DAYS, isValidAiAttachmentFile } from './aiAttachment.service.js';
 import { TasksService } from '../tasks/tasks.service.js';
 import { getAuthAttemptKey } from '../../middleware/rateLimiter.js';
+import { scoreToGrade, clampTaskPoints } from '../../shared/gradingUtils.js';
 
 test('chatCompletionWithFallback fails over on 429 and skips cooling-down candidates first', async () => {
     const calls = [];
@@ -105,7 +106,41 @@ test('AI write tools are strictly scoped by base_role and dynamic_permissions', 
     assert.equal(ketuaTools.includes('process_izin_malam'), false);
 
     const adminSchemas = buildOpenAiToolSchemas({ base_role: 'admin', dynamic_permissions: [] });
-    assert.ok(adminSchemas.length >= 16);
+    assert.ok(adminSchemas.length >= 30);
+
+    const sdmTools = getAllowedToolsForUser({ base_role: 'user', dynamic_permissions: ['sdm'] }).map((t) => t.name);
+    assert.equal(sdmTools.includes('list_sdm_summary'), true);
+    assert.equal(sdmTools.includes('upsert_member_grade'), true);
+    assert.equal(sdmTools.includes('publish_grades'), true);
+    assert.equal(sdmTools.includes('process_registration'), false);
+
+    const alatTools = getAllowedToolsForUser({ base_role: 'user', dynamic_permissions: ['staf_alat'] }).map((t) => t.name);
+    assert.equal(alatTools.includes('create_alat'), true);
+    assert.equal(alatTools.includes('record_sewa_payment'), true);
+    assert.equal(alatTools.includes('adjust_kas_alat'), true);
+    assert.equal(alatTools.includes('manage_user_permission'), false);
+
+    const adminTools = getAllowedToolsForUser({ base_role: 'admin', dynamic_permissions: [] }).map((t) => t.name);
+    assert.equal(adminTools.includes('process_registration'), true);
+    assert.equal(adminTools.includes('manage_divisi'), true);
+    assert.equal(adminTools.includes('manage_user_permission'), true);
+    assert.equal(adminTools.includes('update_user_account'), true);
+});
+
+test('scoreToGrade and clampTaskPoints map 1-100 accurately to Grades A-E', () => {
+    assert.equal(scoreToGrade(100), 'A');
+    assert.equal(scoreToGrade(85), 'A');
+    assert.equal(scoreToGrade(84), 'B');
+    assert.equal(scoreToGrade(70), 'B');
+    assert.equal(scoreToGrade(69), 'C');
+    assert.equal(scoreToGrade(55), 'C');
+    assert.equal(scoreToGrade(54), 'D');
+    assert.equal(scoreToGrade(40), 'D');
+    assert.equal(scoreToGrade(39), 'E');
+    assert.equal(scoreToGrade(1), 'E');
+    assert.equal(clampTaskPoints(250), 100);
+    assert.equal(clampTaskPoints(-5), 1);
+    assert.equal(clampTaskPoints(78.6), 79);
 });
 
 test('AI history retention is fixed to 30 days and helper formatters work safely', () => {

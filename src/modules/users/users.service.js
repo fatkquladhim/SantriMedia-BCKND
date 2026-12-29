@@ -5,6 +5,41 @@ import { invalidateUserCache } from '../../middleware/authGuard.js';
 import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
 import { ConflictError, NotFoundError } from '../../shared/errors.js';
 import { auditAdmin } from '../../shared/audit.js';
+import { scoreToGrade } from '../../shared/gradingUtils.js';
+
+function resolveTimeframeRange(timeframe, customFrom, customTo) {
+    const now = new Date();
+    const tf = String(timeframe || 'all').toLowerCase();
+    if (tf === 'week') {
+        const from = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+        return { timeframe: 'week', from: from.toISOString(), to: now.toISOString() };
+    }
+    if (tf === 'month') {
+        const from = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 0, 0, 0));
+        return { timeframe: 'month', from: from.toISOString(), to: now.toISOString() };
+    }
+    if (tf === 'quarter') {
+        const from = new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+        return { timeframe: 'quarter', from: from.toISOString(), to: now.toISOString() };
+    }
+    if (tf === 'year') {
+        const from = new Date(Date.UTC(now.getUTCFullYear(), 0, 1, 0, 0, 0));
+        return { timeframe: 'year', from: from.toISOString(), to: now.toISOString() };
+    }
+    if (tf === 'custom' && customFrom) {
+        const fromMs = Date.parse(String(customFrom));
+        const toMs = customTo ? Date.parse(String(customTo)) : now.getTime();
+        if (!Number.isNaN(fromMs)) {
+            const endDate = Number.isNaN(toMs) ? now : new Date(toMs);
+            // If YYYY-MM-DD date-only string, include full end day.
+            if (typeof customTo === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(customTo.trim())) {
+                endDate.setUTCHours(23, 59, 59, 999);
+            }
+            return { timeframe: 'custom', from: new Date(fromMs).toISOString(), to: endDate.toISOString() };
+        }
+    }
+    return { timeframe: 'all', from: null, to: null };
+}
 
 export class UsersService {
     async list({ limit, offset, search, role, divisiId, status = 'active' }) {
@@ -40,6 +75,115 @@ export class UsersService {
 
         if (error) throw error;
         return { data, total: count };
+    }
+
+    async getLeaderboard({ timeframe = 'all', from = null, to = null, divisiId = null, grade = null, search = null, page = 1, limit = 20, requesterId = null }) {
+        const range = resolveTimeframeRange(timeframe, from, to);
+
+        // Hanya anggota aktif (base_role='user'): admin tidak menggunakan sistem poin/leaderboard.
+        const { data: members, error: memErr } = await supabaseAdmin
+            .from('profiles')
+            .select('id, full_name, nomor_induk, avatar_url, total_poin, divisi_id, divisi:divisi_id(id, nama)')
+            .eq('status', 'active')
+            .eq('base_role', 'user')
+            .limit(1000);
+        if (memErr) throw memErr;
+
+        let taskQuery = supabaseAdmin
+            .from('tasks')
+            .select('assigned_to, poin, awarded_points, grade, completed_at')
+            .eq('status', 'done')
+            .not('assigned_to', 'is', null);
+
+        if (range.from) taskQuery = taskQuery.gte('completed_at', range.from);
+        if (range.to) taskQuery = taskQuery.lte('completed_at', range.to);
+
+        const { data: doneTasks, error: taskErr } = await taskQuery.limit(10000);
+        if (taskErr) throw taskErr;
+
+        const aggByUser = new Map();
+        for (const t of doneTasks || []) {
+            const uid = t.assigned_to;
+            const pts = Number(t.awarded_points ?? t.poin ?? 0);
+            const cur = aggByUser.get(uid) || { points: 0, count: 0, scoreSum: 0 };
+            cur.points += pts;
+            cur.count += 1;
+            cur.scoreSum += Math.min(100, Math.max(1, pts));
+            aggByUser.set(uid, cur);
+        }
+
+        const rankedAll = (members || []).map((m) => {
+            const agg = aggByUser.get(m.id) || { points: 0, count: 0, scoreSum: 0 };
+            const points = range.timeframe === 'all'
+                ? Math.max(Number(m.total_poin || 0), agg.points)
+                : agg.points;
+            const avgScore = agg.count > 0 ? Math.round(agg.scoreSum / agg.count) : null;
+            const computedGrade = avgScore !== null ? scoreToGrade(avgScore) : null;
+            return {
+                id: m.id,
+                full_name: m.full_name || 'Anggota',
+                nomor_induk: m.nomor_induk || null,
+                avatar_url: m.avatar_url || null,
+                divisi_id: m.divisi_id || null,
+                divisi_nama: m.divisi?.nama || 'Umum',
+                points,
+                all_time_points: Number(m.total_poin || 0),
+                tasks_completed: agg.count,
+                avg_score: avgScore,
+                grade: computedGrade,
+            };
+        });
+
+        rankedAll.sort((a, b) =>
+            (b.points - a.points)
+            || ((b.avg_score ?? -1) - (a.avg_score ?? -1))
+            || (b.tasks_completed - a.tasks_completed)
+            || a.full_name.localeCompare(b.full_name, 'id')
+        );
+
+        const withGlobalRank = rankedAll.map((item, idx) => ({ ...item, rank: idx + 1 }));
+        const top3 = withGlobalRank.slice(0, 3);
+        const myEntry = requesterId ? withGlobalRank.find((x) => x.id === requesterId) || null : null;
+        const pointsToNext = myEntry && myEntry.rank > 1
+            ? Math.max(0, withGlobalRank[myEntry.rank - 2].points - myEntry.points)
+            : 0;
+
+        let filtered = withGlobalRank;
+        if (divisiId) {
+            filtered = filtered.filter((x) => x.divisi_id === divisiId);
+        }
+        if (grade) {
+            const g = String(grade).toUpperCase();
+            filtered = filtered.filter((x) => x.grade === g);
+        }
+        if (search && String(search).trim()) {
+            const q = String(search).trim().toLowerCase();
+            filtered = filtered.filter((x) =>
+                x.full_name.toLowerCase().includes(q)
+                || (x.nomor_induk && x.nomor_induk.toLowerCase().includes(q))
+                || x.divisi_nama.toLowerCase().includes(q)
+            );
+        }
+
+        const total = filtered.length;
+        const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+        const safePage = Math.max(Number(page) || 1, 1);
+        const offset = (safePage - 1) * safeLimit;
+        const items = filtered.slice(offset, offset + safeLimit);
+
+        return {
+            items,
+            top3,
+            my_rank: myEntry ? { ...myEntry, points_to_next: pointsToNext } : null,
+            timeframe: range.timeframe,
+            range: { from: range.from, to: range.to },
+            pagination: {
+                page: safePage,
+                limit: safeLimit,
+                total,
+                totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+            },
+        };
     }
 
     async getById(id) {

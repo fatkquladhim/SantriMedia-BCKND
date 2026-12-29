@@ -22,7 +22,7 @@ export const createTaskValidation = [
     body('scheduled_at').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Tanggal mulai harus format ISO 8601'),
     body('deadline').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Deadline harus format ISO 8601'),
     validateDeadlineAfterSchedule,
-    body('poin').optional().isInt({ min: 1 }).withMessage('Poin harus berupa bilangan bulat positif').toInt(),
+    body('poin').optional().isInt({ min: 1, max: 100 }).withMessage('Poin tugas harus antara 1 sampai 100').toInt(),
 ];
 
 export const updateTaskValidation = [
@@ -34,11 +34,12 @@ export const updateTaskValidation = [
     body('scheduled_at').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Tanggal mulai harus format ISO 8601'),
     body('deadline').optional({ nullable: true, checkFalsy: true }).isISO8601().withMessage('Deadline harus format ISO 8601'),
     validateDeadlineAfterSchedule,
-    body('poin').optional().isInt({ min: 1 }).withMessage('Poin harus berupa bilangan bulat positif').toInt(),
+    body('poin').optional().isInt({ min: 1, max: 100 }).withMessage('Poin tugas harus antara 1 sampai 100').toInt(),
 ];
 
 export const updateStatusValidation = [
     body('status').isIn(TASK_STATUSES).withMessage(`Status harus: ${TASK_STATUSES.join(', ')}`),
+    body('awarded_points').optional({ nullable: true, checkFalsy: true }).isInt({ min: 1, max: 100 }).withMessage('Skor/poin ACC harus antara 1 sampai 100').toInt(),
     body('revision_note').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 2000 }).withMessage('Catatan revisi maksimal 2000 karakter'),
     body('revision_image_url').optional({ nullable: true, checkFalsy: true }).isURL({ require_protocol: true, protocols: ['https'] }).withMessage('URL gambar revisi harus HTTPS yang valid'),
     body('revision_storage_path').optional({ nullable: true, checkFalsy: true }).isString().isLength({ max: 300 }),

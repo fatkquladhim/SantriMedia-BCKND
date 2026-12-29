@@ -4,6 +4,29 @@ import { parsePagination } from '../../shared/pagination.js';
 
 const gradingService = new GradingService();
 
+export const summary = async (req, res, next) => {
+    try {
+        const { page, limit } = parsePagination(req.query);
+        const data = await gradingService.getSummary({
+            periode: req.query.periode,
+            divisiId: req.query.divisi_id || null,
+            status: req.query.status || null,
+            grade: req.query.grade || null,
+            search: req.query.search || null,
+            page,
+            limit,
+        });
+        return ApiResponse.success(res, data);
+    } catch (err) { next(err); }
+};
+
+export const publishAll = async (req, res, next) => {
+    try {
+        const result = await gradingService.publishAll(req.body.periode, req.user.id);
+        return ApiResponse.success(res, result, `${result.published_count} penilaian berhasil dipublish.`);
+    } catch (err) { next(err); }
+};
+
 export const list = async (req, res, next) => {
     try {
         const { page, limit, offset } = parsePagination(req.query);

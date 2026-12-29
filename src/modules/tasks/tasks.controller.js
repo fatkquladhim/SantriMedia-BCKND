@@ -189,7 +189,8 @@ export const updateStatus = async (req, res, next) => {
             status,
             req.user.id,
             req.body.revision_note,
-            revisionAttachment
+            revisionAttachment,
+            req.body.awarded_points ?? null
         );
         return ApiResponse.success(res, data, 'Status task berhasil diubah');
     } catch (err) { next(err); }

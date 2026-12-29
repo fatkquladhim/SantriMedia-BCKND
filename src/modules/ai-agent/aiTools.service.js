@@ -3,13 +3,26 @@
  * - Read tools: dijalankan otomatis oleh server agar AI selalu punya ID/data akurat.
  * - Write tools: SELALU melalui verifikasi RBAC di server + konfirmasi 1-klik user
  *   (`ai_pending_actions`) sebelum memanggil service domain asli.
+ * - Cakupan penuh lintas 7 peran: Anggota, Ketua Divisi, Staf Kantor, Staf Alat,
+ *   Staf Sosmed, SDM, dan Admin.
  */
 import { supabaseAdmin } from '../../config/supabase.js';
+import { DYNAMIC_PERMISSIONS } from '../../config/constants.js';
+import { clampTaskPoints, scoreToGrade } from '../../shared/gradingUtils.js';
 import { TasksService } from '../tasks/tasks.service.js';
 import { AgendasService } from '../agendas/agendas.service.js';
 import { IzinService } from '../izin/izin.service.js';
 import { InventarisService } from '../inventaris/inventaris.service.js';
+import { StaffAlatService } from '../staff-alat/staffAlat.service.js';
+import { GradingService } from '../grading/grading.service.js';
+import { UsersService } from '../users/users.service.js';
+import { DivisiService } from '../divisi/divisi.service.js';
+import { RegistrationsService } from '../admin-registrations/registrations.service.js';
+import { RbacService } from '../rbac/rbac.service.js';
 import { AppError, ConflictError, ForbiddenError, NotFoundError } from '../../shared/errors.js';
+import { auditAI } from '../../shared/audit.js';
+import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
+import { logger } from '../../shared/logger.js';
 
 export function resolveKetuaDivisiIds(user) {
     if (!user) return [];
@@ -19,14 +32,17 @@ export function resolveKetuaDivisiIds(user) {
     if (fromPerms.length > 0) return [...new Set(fromPerms)];
     return user.divisi_id ? [user.divisi_id] : [];
 }
-import { auditAI } from '../../shared/audit.js';
-import { sanitizePostgrestFilter } from '../../shared/sanitize.js';
-import { logger } from '../../shared/logger.js';
 
 const tasksService = new TasksService();
 const agendasService = new AgendasService();
 const izinService = new IzinService();
 const inventarisService = new InventarisService();
+const staffAlatService = new StaffAlatService();
+const gradingService = new GradingService();
+const usersService = new UsersService();
+const divisiService = new DivisiService();
+const registrationsService = new RegistrationsService();
+const rbacService = new RbacService();
 
 const PENDING_ACTION_TTL_MS = 15 * 60 * 1000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -35,6 +51,7 @@ function hasRole(user, required) {
     if (!user) return false;
     if (required === 'any') return true;
     if (user.base_role === 'admin') return true;
+    if (required === 'admin') return false;
     const perms = new Set(user.dynamic_permissions || []);
     return perms.has(required);
 }
@@ -61,7 +78,7 @@ const TOOL_CATALOG = [
         name: 'list_my_tasks',
         kind: 'read',
         permission: 'any',
-        description: 'Melihat daftar tugas milik pengguna saat ini beserta ID UUID, judul, status, priority, deadline, dan poin.',
+        description: 'Melihat daftar tugas milik pengguna saat ini beserta ID UUID, judul, status, priority, deadline, poin, dan grade.',
         parameters: {
             type: 'object',
             properties: {
@@ -71,7 +88,7 @@ const TOOL_CATALOG = [
         async execute(user, args) {
             let q = supabaseAdmin
                 .from('tasks')
-                .select('id, judul, status, priority, deadline, poin, divisi:divisi_id(nama)')
+                .select('id, judul, status, priority, deadline, poin, awarded_points, grade, divisi:divisi_id(nama)')
                 .eq('assigned_to', user.id)
                 .order('deadline', { ascending: true, nullsFirst: false })
                 .limit(20);
@@ -79,6 +96,118 @@ const TOOL_CATALOG = [
             const { data, error } = await q;
             if (error) throw error;
             return { tasks: data || [] };
+        },
+    },
+    {
+        name: 'list_my_izin',
+        kind: 'read',
+        permission: 'any',
+        description: 'Melihat riwayat pengajuan izin malam milik pengguna saat ini beserta statusnya.',
+        parameters: { type: 'object', properties: {} },
+        async execute(user) {
+            const { data, error } = await supabaseAdmin
+                .from('izin_malam')
+                .select('id, alasan, tujuan, jam_keluar, estimasi_kembali, status, catatan_approval, created_at')
+                .eq('user_id', user.id)
+                .order('created_at', { ascending: false })
+                .limit(15);
+            if (error) throw error;
+            return { izin: data || [] };
+        },
+    },
+    {
+        name: 'list_my_peminjaman',
+        kind: 'read',
+        permission: 'any',
+        description: 'Melihat daftar peminjaman alat milik pengguna saat ini.',
+        parameters: { type: 'object', properties: {} },
+        async execute(user) {
+            const { data, error } = await supabaseAdmin
+                .from('peminjaman_alat')
+                .select('id, status, estimasi_kembali, catatan, alat:alat_id(id, nama, kategori)')
+                .eq('user_id', user.id)
+                .order('created_at', { ascending: false })
+                .limit(15);
+            if (error) throw error;
+            return { peminjaman: data || [] };
+        },
+    },
+    {
+        name: 'list_my_grades',
+        kind: 'read',
+        permission: 'any',
+        description: 'Melihat riwayat nilai evaluasi bulanan (SDM) milik pengguna yang sudah dipublish.',
+        parameters: { type: 'object', properties: {} },
+        async execute(user) {
+            const grades = await gradingService.getByUser(user.id, null, { onlyPublished: true });
+            return { grades: (grades || []).slice(0, 12) };
+        },
+    },
+    {
+        name: 'list_leaderboard',
+        kind: 'read',
+        permission: 'any',
+        description: 'Melihat peringkat leaderboard anggota berdasarkan poin, dengan filter timeframe (week, month, quarter, year, all), divisi, atau grade (A-E).',
+        parameters: {
+            type: 'object',
+            properties: {
+                timeframe: { type: 'string', enum: ['week', 'month', 'quarter', 'year', 'all'], description: 'Rentang waktu (default month)' },
+                grade: { type: 'string', enum: ['A', 'B', 'C', 'D', 'E'], description: 'Filter grade opsional' },
+                search: { type: 'string', description: 'Cari nama/NIS anggota (opsional)' },
+            },
+        },
+        async execute(user, args) {
+            const res = await usersService.getLeaderboard({
+                timeframe: args?.timeframe || 'month',
+                grade: args?.grade || null,
+                search: args?.search || null,
+                page: 1,
+                limit: 15,
+                requesterId: user.base_role === 'admin' ? null : user.id,
+            });
+            return {
+                timeframe: res.timeframe,
+                my_rank: res.my_rank,
+                top_members: res.items.map((x) => ({
+                    rank: x.rank,
+                    nama: x.full_name,
+                    divisi: x.divisi_nama,
+                    points: x.points,
+                    tasks_completed: x.tasks_completed,
+                    avg_score: x.avg_score,
+                    grade: x.grade,
+                })),
+            };
+        },
+    },
+    {
+        name: 'list_gallery',
+        kind: 'read',
+        permission: 'any',
+        description: 'Melihat daftar karya terbaru yang sudah selesai (ACC) di Galeri Karya Internal.',
+        parameters: {
+            type: 'object',
+            properties: {
+                search: { type: 'string', description: 'Kata kunci judul karya (opsional)' },
+            },
+        },
+        async execute(_user, args) {
+            const res = await tasksService.listCompletedGallery({
+                offset: 0,
+                limit: 15,
+                search: args?.search || null,
+            });
+            return {
+                karya: (res.data || []).map((k) => ({
+                    id: k.id,
+                    judul: k.judul,
+                    kreator: k.assigned_user?.full_name || k.assigned_name,
+                    divisi: k.divisi?.nama || '-',
+                    poin: k.awarded_points ?? k.poin,
+                    grade: k.grade || null,
+                    sosmed: k.social_media_status,
+                })),
+            };
         },
     },
     {
@@ -144,7 +273,7 @@ const TOOL_CATALOG = [
         name: 'search_team_members',
         kind: 'read',
         permission: 'ketua_divisi',
-        description: 'Mencari daftar anggota aktif di divisi (atau seluruh divisi untuk Admin) beserta ID UUID untuk delegasi tugas.',
+        description: 'Mencari daftar anggota aktif di divisi (atau seluruh divisi untuk Admin) beserta ID UUID dan total poin untuk delegasi tugas.',
         parameters: {
             type: 'object',
             properties: {
@@ -154,7 +283,7 @@ const TOOL_CATALOG = [
         async execute(user, args) {
             let q = supabaseAdmin
                 .from('profiles')
-                .select('id, full_name, nomor_induk, divisi_id, divisi:divisi_id(nama)')
+                .select('id, full_name, nomor_induk, total_poin, divisi_id, divisi:divisi_id(nama)')
                 .eq('status', 'active')
                 .eq('base_role', 'user')
                 .order('full_name', { ascending: true })
@@ -175,7 +304,7 @@ const TOOL_CATALOG = [
         name: 'list_divisi_tasks',
         kind: 'read',
         permission: 'ketua_divisi',
-        description: 'Melihat daftar tugas tim di divisi (beserta ID UUID, penerima, status, deadline) untuk review/ACC/revisi.',
+        description: 'Melihat daftar tugas tim di divisi (beserta ID UUID, penerima, status, deadline, poin, grade) untuk review/edit/ACC.',
         parameters: {
             type: 'object',
             properties: {
@@ -185,7 +314,7 @@ const TOOL_CATALOG = [
         async execute(user, args) {
             let q = supabaseAdmin
                 .from('tasks')
-                .select('id, judul, status, priority, deadline, poin, divisi_id, assigned_user:assigned_to(id, full_name)')
+                .select('id, judul, status, priority, deadline, poin, awarded_points, grade, divisi_id, assigned_user:assigned_to(id, full_name)')
                 .order('updated_at', { ascending: false })
                 .limit(25);
             if (user.base_role !== 'admin') {
@@ -204,17 +333,24 @@ const TOOL_CATALOG = [
         name: 'list_pending_izin',
         kind: 'read',
         permission: 'staf_kantor',
-        description: 'Melihat daftar pengajuan izin malam berstatus menunggu (pending) beserta ID UUID dan nama santri.',
-        parameters: { type: 'object', properties: {} },
-        async execute() {
-            const { data, error } = await supabaseAdmin
+        description: 'Melihat daftar pengajuan izin malam (default pending; bisa filter approved/rejected/all) beserta ID UUID dan nama santri.',
+        parameters: {
+            type: 'object',
+            properties: {
+                status: { type: 'string', enum: ['pending', 'approved', 'rejected', 'all'], description: 'Status izin (default pending)' },
+            },
+        },
+        async execute(_user, args) {
+            let q = supabaseAdmin
                 .from('izin_malam')
-                .select('id, alasan, tujuan, jam_keluar, estimasi_kembali, status, user:user_id(id, full_name)')
-                .eq('status', 'pending')
+                .select('id, alasan, tujuan, jam_keluar, estimasi_kembali, status, catatan_approval, user:user_id(id, full_name)')
                 .order('created_at', { ascending: false })
-                .limit(20);
+                .limit(25);
+            const st = args?.status || 'pending';
+            if (st !== 'all') q = q.eq('status', st);
+            const { data, error } = await q;
             if (error) throw error;
-            return { izin_pending: data || [] };
+            return { izin_list: data || [] };
         },
     },
     {
@@ -235,21 +371,176 @@ const TOOL_CATALOG = [
         },
     },
     {
+        name: 'list_sewa_alat',
+        kind: 'read',
+        permission: 'staf_alat',
+        description: 'Melihat daftar transaksi penyewaan eksternal Staf Alat beserta ID UUID, penyewa, total harga, dan status bayar/kembali.',
+        parameters: {
+            type: 'object',
+            properties: {
+                status: { type: 'string', description: 'Filter status pembayaran opsional (Belum Lunas, DP, Lunas)' },
+                search: { type: 'string', description: 'Cari nama penyewa (opsional)' },
+            },
+        },
+        async execute(_user, args) {
+            const res = await staffAlatService.listSewa({
+                offset: 0,
+                limit: 20,
+                status: args?.status || null,
+                search: args?.search || null,
+            });
+            return {
+                sewa: (res.data || []).map((s) => ({
+                    id: s.id,
+                    nama_penyewa: s.nama_penyewa,
+                    jenis: s.jenis,
+                    total_harga: s.total_harga,
+                    status: s.status,
+                    status_pengembalian: s.status_pengembalian,
+                    tanggal_penyewaan: s.tanggal_penyewaan,
+                })),
+            };
+        },
+    },
+    {
+        name: 'get_kas_alat',
+        kind: 'read',
+        permission: 'staf_alat',
+        description: 'Melihat saldo kas terkini Staf Alat dan 15 mutasi ledger terbaru.',
+        parameters: { type: 'object', properties: {} },
+        async execute() {
+            const res = await staffAlatService.listKas({ offset: 0, limit: 15 });
+            return { saldo: res.saldo, mutasi_terbaru: res.data || [] };
+        },
+    },
+    {
         name: 'list_sosmed_queue',
         kind: 'read',
         permission: 'staf_sosmed',
-        description: 'Melihat antrean karya selesai (ACC) yang siap dijadwalkan atau dipublikasikan ke media sosial beserta ID UUID.',
-        parameters: { type: 'object', properties: {} },
-        async execute() {
-            const { data, error } = await supabaseAdmin
+        description: 'Melihat antrean & riwayat karya selesai (ACC) untuk publikasi media sosial beserta ID UUID.',
+        parameters: {
+            type: 'object',
+            properties: {
+                status: { type: 'string', enum: ['belum_tayang', 'terjadwal', 'sudah_tayang', 'all'], description: 'Filter status sosmed (default antrean belum/terjadwal)' },
+            },
+        },
+        async execute(_user, args) {
+            let q = supabaseAdmin
                 .from('tasks')
-                .select('id, judul, evidence_type, social_media_status, social_media_platform, social_media_scheduled_at, assigned_user:assigned_to(full_name)')
+                .select('id, judul, evidence_type, social_media_status, social_media_platform, social_media_scheduled_at, social_media_url, assigned_user:assigned_to(full_name)')
                 .eq('status', 'done')
-                .in('social_media_status', ['belum_tayang', 'terjadwal'])
                 .order('completed_at', { ascending: false })
-                .limit(20);
+                .limit(25);
+            const st = args?.status;
+            if (st && st !== 'all') q = q.eq('social_media_status', st);
+            else if (!st) q = q.in('social_media_status', ['belum_tayang', 'terjadwal']);
+            const { data, error } = await q;
             if (error) throw error;
             return { antrean: data || [] };
+        },
+    },
+    {
+        name: 'list_sdm_summary',
+        kind: 'read',
+        permission: 'sdm',
+        description: 'Melihat ringkasan penilaian SDM & kinerja tugas nyata seluruh anggota pada periode YYYY-MM tertentu.',
+        parameters: {
+            type: 'object',
+            properties: {
+                periode: { type: 'string', description: 'Periode bulan format YYYY-MM (default bulan berjalan)' },
+                search: { type: 'string', description: 'Cari nama/NIS anggota (opsional)' },
+                status: { type: 'string', enum: ['ungraded', 'draft', 'published'], description: 'Filter status evaluasi (opsional)' },
+            },
+        },
+        async execute(_user, args) {
+            const res = await gradingService.getSummary({
+                periode: args?.periode || new Date().toISOString().slice(0, 7),
+                search: args?.search || null,
+                status: args?.status || null,
+                page: 1,
+                limit: 30,
+            });
+            return {
+                stats: res.stats,
+                anggota: res.items.map((r) => ({
+                    user_id: r.user.id,
+                    nama: r.user.full_name || r.user.email,
+                    divisi: r.user.divisi?.nama || '-',
+                    tasks_done: r.metrics.tasks_done,
+                    period_points: r.metrics.period_points,
+                    avg_task_score: r.metrics.avg_task_score,
+                    on_time_rate: r.metrics.on_time_rate,
+                    eval_status: r.eval_status,
+                    grade_id: r.grade_record?.id || null,
+                    skor_teknis: r.grade_record?.skor_teknis ?? null,
+                    grade: r.grade_record?.grade || null,
+                })),
+            };
+        },
+    },
+    {
+        name: 'list_pending_registrations',
+        kind: 'read',
+        permission: 'admin',
+        description: 'Melihat daftar pendaftaran akun santri baru yang menunggu persetujuan admin (beserta user_id UUID dan status verifikasi email).',
+        parameters: {
+            type: 'object',
+            properties: {
+                status: { type: 'string', enum: ['pending', 'approved', 'rejected'], description: 'Status pendaftaran (default pending)' },
+            },
+        },
+        async execute(_user, args) {
+            const res = await registrationsService.list({
+                status: args?.status || 'pending',
+                offset: 0,
+                limit: 25,
+            });
+            return { registrations: res.data || [], total: res.total || 0 };
+        },
+    },
+    {
+        name: 'list_divisi',
+        kind: 'read',
+        permission: 'admin',
+        description: 'Melihat daftar seluruh divisi multimedia beserta ID UUID, nama, dan deskripsinya.',
+        parameters: { type: 'object', properties: {} },
+        async execute() {
+            const data = await divisiService.list();
+            return { divisi: data || [] };
+        },
+    },
+    {
+        name: 'list_all_users',
+        kind: 'read',
+        permission: 'admin',
+        description: 'Melihat daftar pengguna beserta ID UUID, nama, email, status akun, divisi, dan hak akses dinamis RBAC.',
+        parameters: {
+            type: 'object',
+            properties: {
+                search: { type: 'string', description: 'Kata kunci nama/email/NIS (opsional)' },
+                status: { type: 'string', description: 'Filter status: active, inactive, banned, pending, all' },
+            },
+        },
+        async execute(_user, args) {
+            const res = await usersService.list({
+                offset: 0,
+                limit: 30,
+                search: args?.search || null,
+                status: args?.status || 'active',
+            });
+            return {
+                users: (res.data || []).map((u) => ({
+                    id: u.id,
+                    full_name: u.full_name,
+                    email: u.email,
+                    nomor_induk: u.nomor_induk,
+                    base_role: u.base_role,
+                    status: u.status,
+                    divisi: u.divisi?.nama || '-',
+                    divisi_id: u.divisi_id,
+                    permissions: (u.dynamic_permissions || []).map((p) => p.permission),
+                })),
+            };
         },
     },
 
@@ -313,6 +604,37 @@ const TOOL_CATALOG = [
         },
     },
     {
+        name: 'post_task_comment',
+        kind: 'write',
+        permission: 'any',
+        description: 'Mengirim pesan/komentar pada ruang diskusi tugas yang dapat diakses pengguna.',
+        parameters: {
+            type: 'object',
+            required: ['task_id', 'body'],
+            properties: {
+                task_id: { type: 'string', description: 'UUID tugas' },
+                body: { type: 'string', description: 'Isi pesan diskusi' },
+            },
+        },
+        summarize(args) {
+            return `Kirim komentar di tugas (${String(args.task_id || '').slice(0, 8)}...): "${String(args.body || '').slice(0, 80)}"`;
+        },
+        async execute(user, args) {
+            const taskId = assertUuid(args.task_id, 'task_id');
+            const task = await tasksService.getById(taskId);
+            const isAdmin = user.base_role === 'admin';
+            const isOwner = task.assigned_to === user.id || task.created_by === user.id;
+            const isKetuaDiv = hasRole(user, 'ketua_divisi') && task.divisi_id && resolveKetuaDivisiIds(user).includes(task.divisi_id);
+            if (!isAdmin && !isOwner && !isKetuaDiv) {
+                throw new ForbiddenError('Anda tidak berwenang mengirim komentar pada tugas ini.');
+            }
+            const text = String(args.body || '').trim().slice(0, 1500);
+            if (!text) throw new AppError('Isi komentar tidak boleh kosong.', 400);
+            const created = await tasksService.createComment(taskId, user.id, { body: text, commentType: 'comment' });
+            return { message: `Komentar berhasil dikirim di tugas "${task.judul}".`, comment_id: created.id };
+        },
+    },
+    {
         name: 'create_izin_malam',
         kind: 'write',
         permission: 'any',
@@ -343,7 +665,7 @@ const TOOL_CATALOG = [
                 jam_keluar: jamKeluar,
                 estimasi_kembali: estKembali,
             });
-            return { message: `Pengajuan izin malam berhasil dibuat (menunggu persetujuan Staf Kantor).`, izin_id: created.id };
+            return { message: 'Pengajuan izin malam berhasil dibuat (menunggu persetujuan Staf Kantor).', izin_id: created.id };
         },
     },
     {
@@ -409,7 +731,7 @@ const TOOL_CATALOG = [
         name: 'create_task',
         kind: 'write',
         permission: 'ketua_divisi',
-        description: 'Membuat dan mendelegasikan tugas baru ke anggota divisi.',
+        description: 'Membuat dan mendelegasikan tugas baru ke anggota divisi dengan poin 1-100 (otomatis terpetakan ke Grade A-E).',
         parameters: {
             type: 'object',
             required: ['judul', 'assigned_to'],
@@ -418,12 +740,13 @@ const TOOL_CATALOG = [
                 deskripsi: { type: 'string', description: 'Detail brief tugas' },
                 assigned_to: { type: 'string', description: 'UUID anggota penerima tugas' },
                 deadline: { type: 'string', description: 'Deadline ISO 8601 (opsional)' },
-                priority: { type: 'string', enum: ['low', 'medium', 'high'], description: 'Prioritas tugas' },
-                poin: { type: 'integer', description: 'Poin tugas (10, 25, 50, atau 100)' },
+                priority: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'], description: 'Prioritas tugas' },
+                poin: { type: 'integer', description: 'Poin tugas 1 sampai 100 (default 75)' },
             },
         },
         summarize(args) {
-            return `Buat tugas baru "${args.judul}" (poin ${args.poin || 25}${args.deadline ? `, deadline ${args.deadline}` : ''}).`;
+            const pts = clampTaskPoints(args.poin, 75);
+            return `Buat tugas baru "${args.judul}" (poin ${pts}/100, target Grade ${scoreToGrade(pts)}${args.deadline ? `, deadline ${args.deadline}` : ''}).`;
         },
         async execute(user, args) {
             const assigneeId = assertUuid(args.assigned_to, 'assigned_to');
@@ -433,8 +756,8 @@ const TOOL_CATALOG = [
             if (allowedDivIds && (!targetDivisiId || !allowedDivIds.includes(targetDivisiId))) {
                 throw new ForbiddenError('Anda hanya dapat mendelegasikan tugas ke anggota di divisi Anda.');
             }
-            const poinVal = Math.min(Math.max(Number(args.poin) || 25, 5), 200);
-            const priority = ['low', 'medium', 'high'].includes(args.priority) ? args.priority : 'medium';
+            const poinVal = clampTaskPoints(args.poin, 75);
+            const priority = ['low', 'medium', 'high', 'urgent'].includes(args.priority) ? args.priority : 'medium';
             const created = await tasksService.create({
                 judul: String(args.judul || '').trim().slice(0, 200),
                 deskripsi: String(args.deskripsi || '').trim().slice(0, 2000) || null,
@@ -446,27 +769,114 @@ const TOOL_CATALOG = [
                 poin: poinVal,
                 status: 'todo',
             });
-            return { message: `Tugas "${created.judul}" berhasil dibuat dan notifikasi dikirim ke penerima.`, task_id: created.id };
+            return { message: `Tugas "${created.judul}" (${poinVal} poin) berhasil dibuat dan notifikasi dikirim ke penerima.`, task_id: created.id };
+        },
+    },
+    {
+        name: 'update_task',
+        kind: 'write',
+        permission: 'ketua_divisi',
+        description: 'Mengubah detail tugas yang belum selesai (judul, deskripsi, poin 1-100, deadline, prioritas, atau penerima tugas).',
+        parameters: {
+            type: 'object',
+            required: ['task_id'],
+            properties: {
+                task_id: { type: 'string', description: 'UUID tugas' },
+                judul: { type: 'string' },
+                deskripsi: { type: 'string' },
+                poin: { type: 'integer', description: 'Poin 1-100' },
+                deadline: { type: 'string', description: 'Deadline ISO 8601' },
+                priority: { type: 'string', enum: ['low', 'medium', 'high', 'urgent'] },
+                assigned_to: { type: 'string', description: 'UUID penerima baru (opsional)' },
+            },
+        },
+        summarize(args) {
+            return `Perbarui detail tugas (${String(args.task_id || '').slice(0, 8)}...)${args.judul ? `: "${args.judul}"` : ''}${args.poin ? ` (poin ${clampTaskPoints(args.poin)})` : ''}.`;
+        },
+        async execute(user, args) {
+            const taskId = assertUuid(args.task_id, 'task_id');
+            const task = await tasksService.getById(taskId);
+            if (task.status === 'done') {
+                throw new ConflictError('Tugas yang sudah selesai (ACC) tidak dapat diubah lagi.');
+            }
+            if (user.base_role !== 'admin') {
+                const allowedDivIds = resolveKetuaDivisiIds(user);
+                if (!task.divisi_id || !allowedDivIds.includes(task.divisi_id)) {
+                    throw new ForbiddenError('Anda hanya dapat mengubah tugas di divisi Anda.');
+                }
+            }
+            const patch = {};
+            if (args.judul !== undefined) patch.judul = String(args.judul).trim().slice(0, 200);
+            if (args.deskripsi !== undefined) patch.deskripsi = String(args.deskripsi).trim().slice(0, 2000) || null;
+            if (args.poin !== undefined) patch.poin = clampTaskPoints(args.poin, task.poin || 50);
+            if (args.deadline !== undefined) patch.deadline = args.deadline ? assertIsoDate(args.deadline, 'deadline') : null;
+            if (args.priority && ['low', 'medium', 'high', 'urgent'].includes(args.priority)) patch.priority = args.priority;
+            if (args.assigned_to !== undefined) {
+                const newAssigneeId = assertUuid(args.assigned_to, 'assigned_to');
+                const assignee = await tasksService.getAssignee(newAssigneeId);
+                if (user.base_role !== 'admin' && task.divisi_id && assignee.divisi_id !== task.divisi_id) {
+                    throw new ForbiddenError('Penerima baru harus berasal dari divisi yang sama.');
+                }
+                patch.assigned_to = newAssigneeId;
+            }
+            const updated = await tasksService.update(taskId, patch);
+            return { message: `Tugas "${updated.judul}" berhasil diperbarui.`, task_id: updated.id };
+        },
+    },
+    {
+        name: 'cancel_task',
+        kind: 'write',
+        permission: 'ketua_divisi',
+        description: 'Membatalkan tugas yang belum selesai (status menjadi cancelled). Tugas yang sudah done tidak bisa dibatalkan.',
+        parameters: {
+            type: 'object',
+            required: ['task_id'],
+            properties: {
+                task_id: { type: 'string', description: 'UUID tugas yang akan dibatalkan' },
+            },
+        },
+        summarize(args) {
+            return `Batalkan tugas ID ${String(args.task_id || '').slice(0, 8)}...`;
+        },
+        async execute(user, args) {
+            const taskId = assertUuid(args.task_id, 'task_id');
+            const task = await tasksService.getById(taskId);
+            if (task.status === 'done') {
+                throw new ConflictError('Tugas yang sudah selesai (ACC) tidak dapat dibatalkan.');
+            }
+            if (user.base_role !== 'admin') {
+                const allowedDivIds = resolveKetuaDivisiIds(user);
+                if (!task.divisi_id || !allowedDivIds.includes(task.divisi_id)) {
+                    throw new ForbiddenError('Anda hanya dapat membatalkan tugas di divisi Anda.');
+                }
+            }
+            const cancelled = await tasksService.updateStatus(taskId, 'cancelled', user.id);
+            return { message: `Tugas "${cancelled.judul}" berhasil dibatalkan.`, task_id: cancelled.id };
         },
     },
     {
         name: 'review_task',
         kind: 'write',
         permission: 'ketua_divisi',
-        description: 'Menyetujui (ACC -> done + kredit poin) atau meminta revisi (in_progress + catatan) untuk tugas yang berstatus review.',
+        description: 'Menyetujui (ACC -> done + skor 1-100 & Grade A-E otomatis) atau meminta revisi (in_progress + catatan) untuk tugas berstatus review.',
         parameters: {
             type: 'object',
             required: ['task_id', 'decision'],
             properties: {
                 task_id: { type: 'string', description: 'UUID tugas yang sedang review' },
                 decision: { type: 'string', enum: ['approve', 'revise'], description: 'approve untuk ACC, revise untuk minta revisi' },
+                awarded_points: { type: 'integer', description: 'Skor/poin akhir 1-100 saat approve (opsional; otomatis memetakan Grade A-E)' },
                 revision_note: { type: 'string', description: 'Catatan revisi jika decision=revise' },
             },
         },
         summarize(args) {
-            return args.decision === 'approve'
-                ? `ACC (Setujui & kredit poin) tugas ID ${String(args.task_id || '').slice(0, 8)}...`
-                : `Minta revisi tugas ID ${String(args.task_id || '').slice(0, 8)}... dengan catatan: "${args.revision_note || '-'}"`;
+            if (args.decision === 'approve') {
+                const scoreText = args.awarded_points
+                    ? ` dengan skor ${clampTaskPoints(args.awarded_points)} (Grade ${scoreToGrade(clampTaskPoints(args.awarded_points))})`
+                    : '';
+                return `ACC (Setujui & kredit poin${scoreText}) tugas ID ${String(args.task_id || '').slice(0, 8)}...`;
+            }
+            return `Minta revisi tugas ID ${String(args.task_id || '').slice(0, 8)}... dengan catatan: "${args.revision_note || '-'}"`;
         },
         async execute(user, args) {
             const taskId = assertUuid(args.task_id, 'task_id');
@@ -484,8 +894,16 @@ const TOOL_CATALOG = [
                 throw new ConflictError(`Tugas "${task.judul}" saat ini berstatus "${task.status}", bukan "review".`);
             }
             if (args.decision === 'approve') {
-                const done = await tasksService.updateStatus(taskId, 'done', user.id);
-                return { message: `Tugas "${done.judul}" resmi di-ACC (+${done.poin} poin).`, task_id: done.id };
+                const score = args.awarded_points !== undefined && args.awarded_points !== null
+                    ? clampTaskPoints(args.awarded_points)
+                    : null;
+                const done = await tasksService.updateStatus(taskId, 'done', user.id, null, null, score);
+                return {
+                    message: `Tugas "${done.judul}" resmi di-ACC (${done.grade ? `Grade ${done.grade}, ` : ''}+${done.poin} poin).`,
+                    task_id: done.id,
+                    grade: done.grade,
+                    poin: done.poin,
+                };
             }
             const revised = await tasksService.updateStatus(taskId, 'in_progress', user.id, args.revision_note || 'Mohon diperbaiki sesuai arahan.');
             return { message: `Tugas "${revised.judul}" dikembalikan untuk revisi.`, task_id: revised.id };
@@ -523,6 +941,47 @@ const TOOL_CATALOG = [
                 divisi_id: user.base_role === 'admin' ? null : (allowedDivIds?.[0] || user.divisi_id || null),
             }, user, { notifyMembers: true });
             return { message: `Agenda "${created.judul}" berhasil ditambahkan ke Kalender.`, agenda_id: created.id };
+        },
+    },
+    {
+        name: 'update_agenda',
+        kind: 'write',
+        permission: 'ketua_divisi',
+        description: 'Mengubah detail agenda pada Kalender Agenda Bulanan.',
+        parameters: {
+            type: 'object',
+            required: ['agenda_id'],
+            properties: {
+                agenda_id: { type: 'string', description: 'UUID agenda dari list_agendas' },
+                judul: { type: 'string' },
+                kategori: { type: 'string', enum: ['kegiatan', 'rapat', 'liputan', 'deadline', 'lainnya'] },
+                mulai_at: { type: 'string' },
+                selesai_at: { type: 'string' },
+                lokasi: { type: 'string' },
+                deskripsi: { type: 'string' },
+            },
+        },
+        summarize(args) {
+            return `Perbarui agenda kalender (${String(args.agenda_id || '').slice(0, 8)}...)${args.judul ? `: "${args.judul}"` : ''}.`;
+        },
+        async execute(user, args) {
+            const agendaId = assertUuid(args.agenda_id, 'agenda_id');
+            const existing = await agendasService.getById(agendaId);
+            if (user.base_role !== 'admin') {
+                const allowedDivIds = resolveKetuaDivisiIds(user);
+                if (existing.created_by !== user.id && (!existing.divisi_id || !allowedDivIds.includes(existing.divisi_id))) {
+                    throw new ForbiddenError('Anda hanya dapat mengubah agenda milik divisi Anda sendiri.');
+                }
+            }
+            const patch = {};
+            if (args.judul !== undefined) patch.judul = String(args.judul).trim().slice(0, 160);
+            if (args.kategori && ['kegiatan', 'rapat', 'liputan', 'deadline', 'lainnya'].includes(args.kategori)) patch.kategori = args.kategori;
+            if (args.mulai_at !== undefined) patch.mulai_at = assertIsoDate(args.mulai_at, 'mulai_at');
+            if (args.selesai_at !== undefined) patch.selesai_at = args.selesai_at ? assertIsoDate(args.selesai_at, 'selesai_at') : null;
+            if (args.lokasi !== undefined) patch.lokasi = args.lokasi ? String(args.lokasi).trim().slice(0, 160) : null;
+            if (args.deskripsi !== undefined) patch.deskripsi = args.deskripsi ? String(args.deskripsi).trim().slice(0, 1000) : null;
+            const updated = await agendasService.update(agendaId, patch);
+            return { message: `Agenda "${updated.judul}" berhasil diperbarui.`, agenda_id: updated.id };
         },
     },
     {
@@ -614,32 +1073,135 @@ const TOOL_CATALOG = [
         },
     },
     {
-        name: 'update_alat_kondisi',
+        name: 'create_alat',
         kind: 'write',
         permission: 'staf_alat',
-        description: 'Memperbarui kondisi fisik atau keterangan alat inventaris.',
+        description: 'Menambahkan peralatan multimedia baru ke inventaris.',
         parameters: {
             type: 'object',
-            required: ['alat_id', 'kondisi'],
+            required: ['nama', 'kategori', 'jumlah'],
             properties: {
-                alat_id: { type: 'string', description: 'UUID alat dari hasil search_inventaris' },
-                kondisi: { type: 'string', enum: ['baik', 'rusak_ringan', 'rusak_berat'], description: 'Kondisi alat terbaru' },
-                keterangan: { type: 'string', description: 'Catatan tambahan kondisi/maintenance (opsional)' },
+                nama: { type: 'string', description: 'Nama alat' },
+                kategori: { type: 'string', description: 'Kategori alat terdaftar (mis. Kamera, Lensa, Audio, Lighting)' },
+                jumlah: { type: 'integer', description: 'Jumlah unit (minimal 1)' },
+                kondisi: { type: 'string', enum: ['baik', 'rusak_ringan', 'rusak_berat', 'maintenance'] },
+                lokasi_penyimpanan: { type: 'string' },
+                keterangan: { type: 'string' },
             },
         },
         summarize(args) {
-            return `Ubah kondisi alat (ID ${String(args.alat_id || '').slice(0, 8)}...) menjadi "${args.kondisi}"${args.keterangan ? ` (${args.keterangan})` : ''}.`;
+            return `Tambah alat baru "${args.nama}" (${args.kategori}, ${args.jumlah} unit).`;
+        },
+        async execute(_user, args) {
+            const qty = Math.max(1, Math.round(Number(args.jumlah) || 1));
+            const created = await inventarisService.createAlat({
+                nama: String(args.nama || '').trim().slice(0, 140),
+                kategori: String(args.kategori || '').trim().slice(0, 80),
+                jumlah: qty,
+                kondisi: ['baik', 'rusak_ringan', 'rusak_berat', 'maintenance'].includes(args.kondisi) ? args.kondisi : 'baik',
+                lokasi_penyimpanan: args.lokasi_penyimpanan ? String(args.lokasi_penyimpanan).trim().slice(0, 120) : null,
+                keterangan: args.keterangan ? String(args.keterangan).trim().slice(0, 400) : null,
+                is_enabled: true,
+            });
+            return { message: `Alat "${created.nama}" (${qty} unit) berhasil ditambahkan ke inventaris.`, alat_id: created.id };
+        },
+    },
+    {
+        name: 'update_alat_kondisi',
+        kind: 'write',
+        permission: 'staf_alat',
+        description: 'Memperbarui kondisi fisik, jumlah stok, lokasi penyimpanan, atau status aktif alat inventaris.',
+        parameters: {
+            type: 'object',
+            required: ['alat_id'],
+            properties: {
+                alat_id: { type: 'string', description: 'UUID alat dari hasil search_inventaris' },
+                kondisi: { type: 'string', enum: ['baik', 'rusak_ringan', 'rusak_berat', 'maintenance'], description: 'Kondisi alat terbaru' },
+                jumlah: { type: 'integer', description: 'Jumlah unit total baru (opsional)' },
+                lokasi_penyimpanan: { type: 'string', description: 'Lokasi penyimpanan baru (opsional)' },
+                keterangan: { type: 'string', description: 'Catatan tambahan kondisi/maintenance (opsional)' },
+                is_enabled: { type: 'boolean', description: 'Aktifkan/nonaktifkan alat di katalog (opsional)' },
+            },
+        },
+        summarize(args) {
+            const details = [
+                args.kondisi ? `kondisi ${args.kondisi}` : null,
+                args.jumlah !== undefined ? `stok ${args.jumlah}` : null,
+                args.is_enabled !== undefined ? (args.is_enabled ? 'aktif' : 'nonaktif') : null,
+            ].filter(Boolean).join(', ');
+            return `Perbarui data alat (ID ${String(args.alat_id || '').slice(0, 8)}...): ${details || 'keterangan'}.`;
         },
         async execute(_user, args) {
             const alatId = assertUuid(args.alat_id, 'alat_id');
-            if (!['baik', 'rusak_ringan', 'rusak_berat'].includes(args.kondisi)) {
-                throw new AppError('Kondisi alat harus baik, rusak_ringan, atau rusak_berat.', 400);
+            const patch = {};
+            if (args.kondisi !== undefined) {
+                if (!['baik', 'rusak_ringan', 'rusak_berat', 'maintenance'].includes(args.kondisi)) {
+                    throw new AppError('Kondisi alat tidak valid.', 400);
+                }
+                patch.kondisi = args.kondisi;
             }
-            const updated = await inventarisService.updateAlat(alatId, {
-                kondisi: args.kondisi,
-                ...(args.keterangan !== undefined ? { keterangan: String(args.keterangan).trim().slice(0, 500) } : {}),
-            });
-            return { message: `Kondisi alat "${updated.nama}" diperbarui menjadi ${args.kondisi}.` };
+            if (args.jumlah !== undefined) patch.jumlah = Math.max(1, Math.round(Number(args.jumlah)));
+            if (args.lokasi_penyimpanan !== undefined) patch.lokasi_penyimpanan = String(args.lokasi_penyimpanan).trim().slice(0, 120);
+            if (args.keterangan !== undefined) patch.keterangan = String(args.keterangan).trim().slice(0, 500);
+            if (typeof args.is_enabled === 'boolean') patch.is_enabled = args.is_enabled;
+            const updated = await inventarisService.updateAlat(alatId, patch);
+            return { message: `Data alat "${updated.nama}" berhasil diperbarui.` };
+        },
+    },
+    {
+        name: 'record_sewa_payment',
+        kind: 'write',
+        permission: 'staf_alat',
+        description: 'Mencatat pembayaran (DP atau pelunasan) untuk transaksi sewa eksternal Staf Alat.',
+        parameters: {
+            type: 'object',
+            required: ['sewa_id', 'amount'],
+            properties: {
+                sewa_id: { type: 'string', description: 'UUID transaksi sewa dari list_sewa_alat' },
+                amount: { type: 'integer', description: 'Nominal pembayaran dalam Rupiah (> 0)' },
+                keterangan: { type: 'string', description: 'Catatan pembayaran (opsional)' },
+            },
+        },
+        summarize(args) {
+            return `Catat pembayaran sewa Rp${Number(args.amount || 0).toLocaleString('id-ID')} untuk transaksi ${String(args.sewa_id || '').slice(0, 8)}...`;
+        },
+        async execute(user, args) {
+            const sewaId = assertUuid(args.sewa_id, 'sewa_id');
+            const amount = Math.trunc(Number(args.amount));
+            if (!Number.isFinite(amount) || amount <= 0) {
+                throw new AppError('Nominal pembayaran harus lebih dari 0.', 400);
+            }
+            const res = await staffAlatService.recordSewaPayment(sewaId, {
+                amount,
+                keterangan: args.keterangan ? String(args.keterangan).trim().slice(0, 300) : null,
+            }, user.id);
+            return { message: `Pembayaran Rp${amount.toLocaleString('id-ID')} berhasil dicatat ke buku kas.`, result: res };
+        },
+    },
+    {
+        name: 'adjust_kas_alat',
+        kind: 'write',
+        permission: 'staf_alat',
+        description: 'Mencatat mutasi kas manual Staf Alat (positif = kas masuk, negatif = kas keluar/pengeluaran operasional).',
+        parameters: {
+            type: 'object',
+            required: ['amount', 'keterangan'],
+            properties: {
+                amount: { type: 'integer', description: 'Nominal Rupiah (positif untuk pemasukan, negatif untuk pengeluaran)' },
+                keterangan: { type: 'string', description: 'Keterangan wajib transaksi kas' },
+            },
+        },
+        summarize(args) {
+            const amt = Math.trunc(Number(args.amount || 0));
+            return `Catat ${amt >= 0 ? 'pemasukan' : 'pengeluaran'} kas Staf Alat Rp${Math.abs(amt).toLocaleString('id-ID')} (${args.keterangan}).`;
+        },
+        async execute(user, args) {
+            const amount = Math.trunc(Number(args.amount));
+            const keterangan = String(args.keterangan || '').trim().slice(0, 300);
+            if (!Number.isFinite(amount) || amount === 0) throw new AppError('Nominal kas tidak boleh nol.', 400);
+            if (!keterangan) throw new AppError('Keterangan mutasi kas wajib diisi.', 400);
+            const res = await staffAlatService.adjustKas({ amount, keterangan }, user.id);
+            return { message: `Mutasi kas sebesar Rp${amount.toLocaleString('id-ID')} berhasil dicatat.`, result: res };
         },
     },
     {
@@ -673,6 +1235,203 @@ const TOOL_CATALOG = [
                 scheduledAt: args.scheduled_at ? assertIsoDate(args.scheduled_at, 'scheduled_at') : null,
             }, user.id);
             return { message: `Status publikasi "${updated.judul}" diperbarui ke ${updated.social_media_status}.` };
+        },
+    },
+    {
+        name: 'upsert_member_grade',
+        kind: 'write',
+        permission: 'sdm',
+        description: 'Menyimpan atau memperbarui penilaian SDM anggota pada periode YYYY-MM (skor 0-100 otomatis memetakan Grade A-E).',
+        parameters: {
+            type: 'object',
+            required: ['user_id', 'periode', 'skor_teknis'],
+            properties: {
+                user_id: { type: 'string', description: 'UUID anggota dari list_sdm_summary' },
+                periode: { type: 'string', description: 'Periode bulan format YYYY-MM' },
+                skor_teknis: { type: 'number', description: 'Skor teknis 0 sampai 100 (otomatis dihitung Grade A-E)' },
+                catatan: { type: 'string', description: 'Catatan evaluasi SDM (opsional)' },
+            },
+        },
+        summarize(args) {
+            const s = Math.min(100, Math.max(0, Math.round(Number(args.skor_teknis) || 0)));
+            return `Simpan nilai SDM periode ${args.periode} untuk anggota (${String(args.user_id || '').slice(0, 8)}...): skor ${s}/100 (Grade ${scoreToGrade(s)}).`;
+        },
+        async execute(_user, args) {
+            const uid = assertUuid(args.user_id, 'user_id');
+            const periode = String(args.periode || '').trim();
+            if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periode)) throw new AppError('Format periode harus YYYY-MM.', 400);
+            const skor = Math.min(100, Math.max(0, Number(args.skor_teknis)));
+            if (!Number.isFinite(skor)) throw new AppError('Skor teknis harus angka 0-100.', 400);
+            const saved = await gradingService.upsert({
+                user_id: uid,
+                periode,
+                skor_teknis: skor,
+                skor_final: skor,
+                grade: scoreToGrade(skor),
+                catatan: args.catatan ? String(args.catatan).trim().slice(0, 1000) : null,
+            });
+            return { message: `Nilai SDM periode ${saved.periode} tersimpan (Skor ${saved.skor_teknis}, Grade ${saved.grade}).`, grade_id: saved.id };
+        },
+    },
+    {
+        name: 'publish_grades',
+        kind: 'write',
+        permission: 'sdm',
+        description: 'Mempublikasikan 1 catatan penilaian SDM (grade_id) atau seluruh draft penilaian dalam satu periode (YYYY-MM).',
+        parameters: {
+            type: 'object',
+            properties: {
+                grade_id: { type: 'string', description: 'UUID penilaian tunggal (opsional jika memakai periode)' },
+                periode: { type: 'string', description: 'Periode YYYY-MM untuk publish semua draft sekaligus' },
+            },
+        },
+        summarize(args) {
+            return args.grade_id
+                ? `Publish penilaian SDM (ID ${String(args.grade_id).slice(0, 8)}...).`
+                : `Publish seluruh draft penilaian SDM untuk periode ${args.periode}.`;
+        },
+        async execute(user, args) {
+            if (args.grade_id) {
+                const gid = assertUuid(args.grade_id, 'grade_id');
+                const published = await gradingService.publish(gid, user.id);
+                return { message: `Penilaian periode ${published.periode} (Grade ${published.grade}) resmi dipublish.` };
+            }
+            if (args.periode) {
+                const res = await gradingService.publishAll(args.periode, user.id);
+                return { message: `${res.published_count} draft penilaian periode ${res.periode} berhasil dipublish.` };
+            }
+            throw new AppError('Sertakan grade_id atau periode YYYY-MM.', 400);
+        },
+    },
+    {
+        name: 'process_registration',
+        kind: 'write',
+        permission: 'admin',
+        description: 'Menyetujui (approve -> aktif + NIS otomatis) atau menolak pendaftaran anggota baru yang masih pending.',
+        parameters: {
+            type: 'object',
+            required: ['user_id', 'decision'],
+            properties: {
+                user_id: { type: 'string', description: 'UUID pendaftar dari list_pending_registrations' },
+                decision: { type: 'string', enum: ['approve', 'reject'] },
+                reason: { type: 'string', description: 'Alasan penolakan (jika decision=reject)' },
+            },
+        },
+        summarize(args) {
+            return `${args.decision === 'approve' ? 'Setujui pendaftaran (+NIS otomatis)' : 'Tolak pendaftaran'} akun ID ${String(args.user_id || '').slice(0, 8)}...`;
+        },
+        async execute(user, args) {
+            const uid = assertUuid(args.user_id, 'user_id');
+            if (args.decision === 'approve') {
+                const res = await registrationsService.approve(uid, user.id);
+                return { message: `Pendaftaran ${res.email} disetujui (NIS: ${res.nomor_induk}).`, nomor_induk: res.nomor_induk };
+            }
+            await registrationsService.reject(uid, user.id, String(args.reason || '').trim().slice(0, 400) || null);
+            return { message: 'Pendaftaran berhasil ditolak.' };
+        },
+    },
+    {
+        name: 'manage_divisi',
+        kind: 'write',
+        permission: 'admin',
+        description: 'Membuat divisi baru atau memperbarui nama/deskripsi divisi multimedia.',
+        parameters: {
+            type: 'object',
+            required: ['action', 'nama'],
+            properties: {
+                action: { type: 'string', enum: ['create', 'update'] },
+                divisi_id: { type: 'string', description: 'UUID divisi (wajib jika action=update)' },
+                nama: { type: 'string', description: 'Nama divisi' },
+                deskripsi: { type: 'string', description: 'Deskripsi divisi (opsional)' },
+            },
+        },
+        summarize(args) {
+            return `${args.action === 'create' ? 'Buat divisi baru' : 'Perbarui divisi'} "${args.nama}".`;
+        },
+        async execute(_user, args) {
+            const nama = String(args.nama || '').trim().slice(0, 100);
+            const deskripsi = args.deskripsi ? String(args.deskripsi).trim().slice(0, 400) : null;
+            if (!nama) throw new AppError('Nama divisi wajib diisi.', 400);
+            if (args.action === 'create') {
+                const created = await divisiService.create({ nama, deskripsi });
+                return { message: `Divisi "${created.nama}" berhasil dibuat.`, divisi_id: created.id };
+            }
+            const divId = assertUuid(args.divisi_id, 'divisi_id');
+            const updated = await divisiService.update(divId, { nama, deskripsi });
+            return { message: `Divisi "${updated.nama}" berhasil diperbarui.`, divisi_id: updated.id };
+        },
+    },
+    {
+        name: 'manage_user_permission',
+        kind: 'write',
+        permission: 'admin',
+        description: 'Memberikan (grant) atau mencabut (revoke) hak akses dinamis RBAC (ketua_divisi, staf_kantor, staf_alat, sdm, staf_sosmed) pada anggota.',
+        parameters: {
+            type: 'object',
+            required: ['user_id', 'action', 'permission'],
+            properties: {
+                user_id: { type: 'string', description: 'UUID pengguna dari list_all_users' },
+                action: { type: 'string', enum: ['grant', 'revoke'] },
+                permission: { type: 'string', enum: DYNAMIC_PERMISSIONS },
+                target_id: { type: 'string', description: 'UUID divisi target (opsional untuk ketua_divisi)' },
+            },
+        },
+        summarize(args) {
+            return `${args.action === 'grant' ? 'Berikan' : 'Cabut'} izin "${args.permission}" untuk pengguna (${String(args.user_id || '').slice(0, 8)}...).`;
+        },
+        async execute(user, args) {
+            const uid = assertUuid(args.user_id, 'user_id');
+            if (!DYNAMIC_PERMISSIONS.includes(args.permission)) {
+                throw new AppError(`Permission harus salah satu dari: ${DYNAMIC_PERMISSIONS.join(', ')}`, 400);
+            }
+            const targetId = args.target_id ? assertUuid(args.target_id, 'target_id') : null;
+            if (args.action === 'grant') {
+                await rbacService.grantPermission(uid, args.permission, user.id, targetId);
+                return { message: `Izin "${args.permission}" berhasil diberikan.` };
+            }
+            await rbacService.revokePermission(uid, args.permission, targetId, user.id);
+            return { message: `Izin "${args.permission}" berhasil dicabut.` };
+        },
+    },
+    {
+        name: 'update_user_account',
+        kind: 'write',
+        permission: 'admin',
+        description: 'Memindahkan divisi anggota atau mengubah status akun (active, inactive, banned) oleh Admin.',
+        parameters: {
+            type: 'object',
+            required: ['user_id'],
+            properties: {
+                user_id: { type: 'string', description: 'UUID pengguna dari list_all_users' },
+                divisi_id: { type: 'string', description: 'UUID divisi baru (opsional)' },
+                status: { type: 'string', enum: ['active', 'inactive', 'banned'], description: 'Status akun baru (opsional)' },
+                reason: { type: 'string', description: 'Alasan perubahan status (opsional)' },
+            },
+        },
+        summarize(args) {
+            const parts = [
+                args.divisi_id ? 'pindah divisi' : null,
+                args.status ? `ubah status -> ${args.status}` : null,
+            ].filter(Boolean).join(' & ');
+            return `Perbarui akun (${String(args.user_id || '').slice(0, 8)}...): ${parts || 'data akun'}.`;
+        },
+        async execute(user, args) {
+            const uid = assertUuid(args.user_id, 'user_id');
+            const msgs = [];
+            if (args.divisi_id !== undefined) {
+                const divId = args.divisi_id ? assertUuid(args.divisi_id, 'divisi_id') : null;
+                await usersService.update(uid, { divisi_id: divId });
+                msgs.push('divisi diperbarui');
+            }
+            if (args.status !== undefined) {
+                if (!['active', 'inactive', 'banned'].includes(args.status)) {
+                    throw new AppError('Status akun harus active, inactive, atau banned.', 400);
+                }
+                await usersService.updateStatus(uid, { status: args.status, reason: args.reason || null }, user.id);
+                msgs.push(`status diubah ke ${args.status}`);
+            }
+            if (msgs.length === 0) throw new AppError('Tentukan divisi_id atau status yang akan diubah.', 400);
+            return { message: `Akun pengguna berhasil diperbarui (${msgs.join(', ')}).` };
         },
     },
 ];
