@@ -64,7 +64,7 @@ export const authGuard = async (req, res, next) => {
         const userId = payload.sub;
 
         const cached = getCachedUser(userId);
-        if (cached) {
+        if (cached && cached.status === 'active' && (cached.base_role === 'admin' || cached.is_profile_complete === true)) {
             req.user = cached;
             return next();
         }
@@ -111,7 +111,10 @@ export const authGuard = async (req, res, next) => {
             permissions: perms.map(p => ({ permission: p.permission, target_id: p.target_id })),
         };
 
-        setCachedUser(userId, user);
+        // Hanya cache akun aktif yang sudah menyelesaikan onboarding agar perubahan approval/profil langsung efektif lintas instance.
+        if (user.status === 'active' && (user.base_role === 'admin' || user.is_profile_complete === true)) {
+            setCachedUser(userId, user);
+        }
         req.user = user;
         return next();
     } catch (err) {

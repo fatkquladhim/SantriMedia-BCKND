@@ -36,7 +36,7 @@ export class PortfolioService {
 
         const { data: items, error: itemsErr } = await supabaseAdmin
             .from('tasks')
-            .select('id, judul, deskripsi, poin, evidence_url, evidence_file_id, evidence_mime_type, evidence_note, evidence_type, completed_at, updated_at, divisi:divisi_id(id, nama)')
+            .select('id, judul, deskripsi, poin, awarded_points, grade, evidence_url, evidence_file_id, evidence_mime_type, evidence_note, evidence_type, completed_at, updated_at, divisi:divisi_id(id, nama)')
             .eq('assigned_to', profile.id)
             .eq('status', 'done')
             .eq('show_in_portfolio', true)
