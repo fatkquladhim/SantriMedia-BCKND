@@ -564,6 +564,9 @@ const TOOL_CATALOG = [
             return `Ubah status tugas Anda ke "${args.status}"${args.evidence_url ? ' dengan melampirkan link hasil karya' : ''}.`;
         },
         async execute(user, args) {
+            if (user.base_role === 'admin') {
+                throw new ForbiddenError('Akun Admin tidak mengerjakan penugasan anggota.');
+            }
             const taskId = assertUuid(args.task_id, 'task_id');
             const status = String(args.status || '');
             if (!['in_progress', 'review'].includes(status)) {
@@ -751,6 +754,12 @@ const TOOL_CATALOG = [
         async execute(user, args) {
             const assigneeId = assertUuid(args.assigned_to, 'assigned_to');
             const assignee = await tasksService.getAssignee(assigneeId);
+            if (assignee.base_role === 'admin') {
+                throw new ForbiddenError('Akun Admin tidak dapat menerima penugasan; pilih anggota aktif.');
+            }
+            if (user.base_role !== 'admin' && String(assigneeId) === String(user.id)) {
+                throw new ForbiddenError('Ketua divisi tidak dapat menugaskan tugas baru ke diri sendiri.');
+            }
             const allowedDivIds = user.base_role === 'admin' ? null : resolveKetuaDivisiIds(user);
             const targetDivisiId = assignee.divisi_id || (allowedDivIds ? allowedDivIds[0] : user.divisi_id);
             if (allowedDivIds && (!targetDivisiId || !allowedDivIds.includes(targetDivisiId))) {
@@ -808,12 +817,26 @@ const TOOL_CATALOG = [
             const patch = {};
             if (args.judul !== undefined) patch.judul = String(args.judul).trim().slice(0, 200);
             if (args.deskripsi !== undefined) patch.deskripsi = String(args.deskripsi).trim().slice(0, 2000) || null;
-            if (args.poin !== undefined) patch.poin = clampTaskPoints(args.poin, task.poin || 50);
+            if (args.poin !== undefined) {
+                if (user.base_role !== 'admin' && task.assigned_to && String(task.assigned_to) === String(user.id)) {
+                    throw new ForbiddenError('Anda tidak dapat mengubah poin tugas milik sendiri.');
+                }
+                patch.poin = clampTaskPoints(args.poin, task.poin || 50);
+            }
             if (args.deadline !== undefined) patch.deadline = args.deadline ? assertIsoDate(args.deadline, 'deadline') : null;
             if (args.priority && ['low', 'medium', 'high', 'urgent'].includes(args.priority)) patch.priority = args.priority;
             if (args.assigned_to !== undefined) {
+                if (task.status === 'review') {
+                    throw new ConflictError('Pelaksana tugas tidak dapat diubah saat tugas sedang dalam tahap review.');
+                }
                 const newAssigneeId = assertUuid(args.assigned_to, 'assigned_to');
                 const assignee = await tasksService.getAssignee(newAssigneeId);
+                if (assignee.base_role === 'admin') {
+                    throw new ForbiddenError('Akun Admin tidak dapat menerima penugasan; pilih anggota aktif.');
+                }
+                if (user.base_role !== 'admin' && String(newAssigneeId) === String(user.id)) {
+                    throw new ForbiddenError('Ketua divisi tidak dapat mengalihkan tugas ke diri sendiri.');
+                }
                 if (user.base_role !== 'admin' && task.divisi_id && assignee.divisi_id !== task.divisi_id) {
                     throw new ForbiddenError('Penerima baru harus berasal dari divisi yang sama.');
                 }
@@ -881,10 +904,10 @@ const TOOL_CATALOG = [
         async execute(user, args) {
             const taskId = assertUuid(args.task_id, 'task_id');
             const task = await tasksService.getById(taskId);
+            if (task.assigned_to && String(task.assigned_to) === String(user.id)) {
+                throw new ForbiddenError('Anda tidak dapat menyetujui atau merevisi tugas milik sendiri; tunggu verifikasi Admin.');
+            }
             if (user.base_role !== 'admin') {
-                if (task.assigned_to === user.id) {
-                    throw new ForbiddenError('Anda tidak dapat menyetujui atau merevisi tugas milik sendiri; tunggu verifikasi Admin.');
-                }
                 const allowedDivIds = resolveKetuaDivisiIds(user);
                 if (!task.divisi_id || !allowedDivIds.includes(task.divisi_id)) {
                     throw new ForbiddenError('Anda hanya dapat mereview tugas di divisi Anda.');

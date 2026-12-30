@@ -304,3 +304,103 @@ test('ketua divisi can claim an unassigned open task in their division via targe
     }, resByDiv, err => { throw err; });
     assert.equal(resByDiv.body?.data?.status, 'in_progress');
 });
+
+test('admin cannot be assigned, cannot claim open tasks, and nobody can self-ACC', async (t) => {
+    const originalGetById = TasksService.prototype.getById;
+    const originalGetAssignee = TasksService.prototype.getAssignee;
+    const originalCreate = TasksService.prototype.create;
+    const originalUpdate = TasksService.prototype.update;
+    const originalUpdateStatus = TasksService.prototype.updateStatus;
+
+    t.after(() => {
+        TasksService.prototype.getById = originalGetById;
+        TasksService.prototype.getAssignee = originalGetAssignee;
+        TasksService.prototype.create = originalCreate;
+        TasksService.prototype.update = originalUpdate;
+        TasksService.prototype.updateStatus = originalUpdateStatus;
+    });
+
+    const noopRes = { status: () => ({ json: () => {} }) };
+
+    // 1. Admin cannot be assigned on create
+    TasksService.prototype.getAssignee = async () => ({
+        id: 'admin-id',
+        divisi_id: 'div-cyber',
+        base_role: 'admin',
+        permissions: [],
+    });
+    let err1 = null;
+    await TasksController.create({
+        body: { judul: 'Tugas ke admin', divisi_id: 'div-cyber', assigned_to: 'admin-id', poin: 80 },
+        user: { id: 'ketua-id', base_role: 'user', divisi_id: 'div-cyber', permissions: [{ permission: 'ketua_divisi', target_id: 'div-cyber' }] },
+    }, noopRes, err => { err1 = err; });
+    assert.ok(err1 instanceof ForbiddenError);
+
+    // 2. Ketua cannot self-assign on create
+    TasksService.prototype.getAssignee = async () => ({
+        id: 'ketua-id',
+        divisi_id: 'div-cyber',
+        base_role: 'user',
+        permissions: [{ permission: 'ketua_divisi', target_id: 'div-cyber' }],
+    });
+    let err2 = null;
+    await TasksController.create({
+        body: { judul: 'Tugas sendiri', divisi_id: 'div-cyber', assigned_to: 'ketua-id', poin: 100 },
+        user: { id: 'ketua-id', base_role: 'user', divisi_id: 'div-cyber', permissions: [{ permission: 'ketua_divisi', target_id: 'div-cyber' }] },
+    }, noopRes, err => { err2 = err; });
+    assert.ok(err2 instanceof ForbiddenError);
+
+    // 3. Admin cannot claim an unassigned task
+    TasksService.prototype.getById = async () => ({
+        id: 'task-open-1',
+        status: 'todo',
+        assigned_to: null,
+        divisi_id: 'div-cyber',
+    });
+    let err3 = null;
+    await TasksController.updateStatus({
+        params: { id: 'task-open-1' },
+        body: { status: 'in_progress' },
+        user: { id: 'admin-id', base_role: 'admin', divisi_id: 'div-cyber' },
+    }, noopRes, err => { err3 = err; });
+    assert.ok(err3 instanceof ForbiddenError);
+
+    // 4. Even Admin cannot self-ACC a legacy task assigned to themselves
+    TasksService.prototype.getById = async () => ({
+        id: 'task-legacy-admin',
+        status: 'review',
+        assigned_to: 'admin-id',
+        divisi_id: 'div-cyber',
+    });
+    let err4 = null;
+    await TasksController.updateStatus({
+        params: { id: 'task-legacy-admin' },
+        body: { status: 'done' },
+        user: { id: 'admin-id', base_role: 'admin', divisi_id: 'div-cyber' },
+    }, noopRes, err => { err4 = err; });
+    assert.ok(err4 instanceof ForbiddenError);
+
+    // 5. Ketua cannot bypass self-ACC by reassigning or bumping points during review
+    TasksService.prototype.getById = async () => ({
+        id: 'task-ketua-review',
+        status: 'review',
+        assigned_to: 'ketua-id',
+        divisi_id: 'div-cyber',
+        poin: 60,
+    });
+    let err5 = null;
+    await TasksController.update({
+        params: { id: 'task-ketua-review' },
+        body: { assigned_to: 'member-2' },
+        user: { id: 'ketua-id', base_role: 'user', divisi_id: 'div-cyber', permissions: [{ permission: 'ketua_divisi', target_id: 'div-cyber' }] },
+    }, noopRes, err => { err5 = err; });
+    assert.ok(err5 instanceof ConflictError);
+
+    let err6 = null;
+    await TasksController.update({
+        params: { id: 'task-ketua-review' },
+        body: { poin: 100 },
+        user: { id: 'ketua-id', base_role: 'user', divisi_id: 'div-cyber', permissions: [{ permission: 'ketua_divisi', target_id: 'div-cyber' }] },
+    }, noopRes, err => { err6 = err; });
+    assert.ok(err6 instanceof ForbiddenError);
+});

@@ -275,6 +275,39 @@ test('AI tools enforce state-machine and block self-approval (SEC-01 & SEC-02)',
             () => reviewTool.execute(ketuaUser, { task_id: taskUuid, decision: 'approve' }),
             /tidak dapat menyetujui atau merevisi tugas milik sendiri/i
         );
+
+        // SEC-03: AI create_task blocks assigning tasks to Admin and blocks Ketua self-assignment
+        const origGetAssignee = TasksService.prototype.getAssignee;
+        try {
+            const createTool = getToolDefinition('create_task');
+            const adminUuid = '44444444-4444-4444-8444-444444444444';
+            TasksService.prototype.getAssignee = async () => ({
+                id: adminUuid,
+                divisi_id: ketuaUser.divisi_id,
+                base_role: 'admin',
+            });
+            await assert.rejects(
+                () => createTool.execute(ketuaUser, { judul: 'Tugas Admin', assigned_to: adminUuid }),
+                /Admin tidak dapat menerima penugasan/i
+            );
+
+            TasksService.prototype.getAssignee = async () => ({
+                id: ketuaUser.id,
+                divisi_id: ketuaUser.divisi_id,
+                base_role: 'user',
+            });
+            await assert.rejects(
+                () => createTool.execute(ketuaUser, { judul: 'Tugas Diri Sendiri', assigned_to: ketuaUser.id }),
+                /tidak dapat menugaskan tugas baru ke diri sendiri/i
+            );
+
+            await assert.rejects(
+                () => updateTool.execute({ id: adminUuid, base_role: 'admin' }, { task_id: taskUuid, status: 'in_progress' }),
+                /Admin tidak mengerjakan penugasan/i
+            );
+        } finally {
+            TasksService.prototype.getAssignee = origGetAssignee;
+        }
     } finally {
         TasksService.prototype.getById = origGetById;
     }

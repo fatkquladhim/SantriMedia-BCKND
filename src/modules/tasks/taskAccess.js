@@ -11,8 +11,12 @@ export function hasTaskDivisionPermission(user, divisionId) {
     );
 }
 
+export function isAssignableTaskMember(assignee) {
+    return Boolean(assignee?.id && assignee.base_role !== 'admin');
+}
+
 export function isTaskAssigneeInDivision(assignee, divisionId) {
-    if (!divisionId) return false;
+    if (!divisionId || !isAssignableTaskMember(assignee)) return false;
     const targetDiv = String(divisionId).toLowerCase();
     if (assignee?.divisi_id && String(assignee.divisi_id).toLowerCase() === targetDiv) {
         return true;
@@ -27,9 +31,9 @@ export function isTaskAssigneeInDivision(assignee, divisionId) {
 export function isUserTaskAssignee(user, task) {
     return Boolean(
         user?.id &&
+        user.base_role !== 'admin' &&
         task.assigned_to === user.id &&
-        (user.base_role === 'admin' ||
-            isTaskAssigneeInDivision(user, task.divisi_id) ||
+        (isTaskAssigneeInDivision(user, task.divisi_id) ||
             hasTaskDivisionPermission(user, task.divisi_id))
     );
 }

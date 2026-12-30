@@ -137,7 +137,7 @@ export class TasksService {
     async getAssignee(id) {
         const { data, error } = await supabaseAdmin
             .from('profiles')
-            .select('id, divisi_id')
+            .select('id, divisi_id, base_role')
             .eq('id', id)
             .maybeSingle();
         if (error) throw error;

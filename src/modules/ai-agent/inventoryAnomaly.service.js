@@ -7,7 +7,7 @@
 import { chatCompletionJSON } from '../../config/openrouter.js';
 import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
-import { sanitizeForPrompt, buildSafePrompt } from '../../shared/sanitize.js';
+import { sanitizeForPrompt } from '../../shared/sanitize.js';
 
 export class InventoryAnomalyService {
     /**

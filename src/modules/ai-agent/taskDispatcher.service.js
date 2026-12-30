@@ -7,7 +7,7 @@
 import { chatCompletionJSON } from '../../config/openrouter.js';
 import { supabaseAdmin } from '../../config/supabase.js';
 import { logger } from '../../shared/logger.js';
-import { sanitizeTaskDescription, sanitizeMemberData, buildSafePrompt } from '../../shared/sanitize.js';
+import { sanitizeTaskDescription, sanitizeMemberData } from '../../shared/sanitize.js';
 
 export class TaskDispatcherService {
     /**

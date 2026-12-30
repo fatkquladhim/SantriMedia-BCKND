@@ -2,7 +2,7 @@ import { TasksService } from './tasks.service.js';
 import { ApiResponse } from '../../shared/apiResponse.js';
 import { parsePagination } from '../../shared/pagination.js';
 import { ConflictError, ForbiddenError, NotFoundError } from '../../shared/errors.js';
-import { canViewTask, hasTaskDivisionPermission, isTaskAssigneeInDivision, isUserTaskAssignee } from './taskAccess.js';
+import { canViewTask, hasTaskDivisionPermission, isAssignableTaskMember, isTaskAssigneeInDivision, isUserTaskAssignee } from './taskAccess.js';
 
 const tasksService = new TasksService();
 
@@ -118,6 +118,12 @@ export const create = async (req, res, next) => {
         const assigneeId = assigned_to || null;
         if (assigneeId) {
             const assignee = await tasksService.getAssignee(assigneeId);
+            if (!isAssignableTaskMember(assignee)) {
+                throw new ForbiddenError('Akun Admin tidak dapat menerima penugasan; tugas hanya diberikan kepada anggota aktif.');
+            }
+            if (req.user.base_role !== 'admin' && String(assigneeId) === String(req.user.id)) {
+                throw new ForbiddenError('Ketua divisi tidak dapat menugaskan tugas baru ke diri sendiri; tugas untuk ketua didelegasikan oleh Admin.');
+            }
             if (!isTaskAssigneeInDivision(assignee, divisi_id)) {
                 throw new ForbiddenError('Tugas hanya dapat diberikan kepada anggota divisi yang sama.');
             }
@@ -146,8 +152,10 @@ export const updateStatus = async (req, res, next) => {
         const isAdmin = user.base_role === 'admin';
         const isScopedLeader = hasTaskDivisionPermission(user, task.divisi_id);
 
+        const isSelfAssigned = Boolean(task.assigned_to && String(task.assigned_to) === String(user.id));
+
         if (status === 'done') {
-            if (!isAdmin && task.assigned_to === user.id) {
+            if (isSelfAssigned) {
                 throw new ForbiddenError('Anda tidak dapat menyetujui (ACC) tugas milik sendiri; tunggu verifikasi Admin.');
             }
             if ((!isAdmin && !isScopedLeader) || task.status !== 'review') {
@@ -159,10 +167,10 @@ export const updateStatus = async (req, res, next) => {
             }
         } else if (status === 'in_progress') {
             const leaderRevision = isAdmin || isScopedLeader;
-            const memberClaim = task.status === 'todo' &&
+            const memberClaim = !isAdmin && task.status === 'todo' &&
                 (isUserTaskAssignee(user, task) ||
                     (!task.assigned_to && task.divisi_id && (task.divisi_id === user.divisi_id || hasTaskDivisionPermission(user, task.divisi_id))));
-            const revision = task.status === 'review' && leaderRevision && (isAdmin || task.assigned_to !== user.id);
+            const revision = task.status === 'review' && leaderRevision && !isSelfAssigned;
             if (!memberClaim && !revision) {
                 throw new ForbiddenError('Anda tidak berwenang mengambil atau mengembalikan tugas ini ke tahap pengerjaan.');
             }
@@ -170,7 +178,7 @@ export const updateStatus = async (req, res, next) => {
                 throw new ConflictError(`Tugas ini dijadwalkan mulai pada ${formatScheduleDate(task.scheduled_at)} dan belum dapat dikerjakan.`);
             }
         } else if (status === 'review') {
-            if (task.status !== 'in_progress' || !isUserTaskAssignee(user, task)) {
+            if (isAdmin || task.status !== 'in_progress' || !isUserTaskAssignee(user, task)) {
                 throw new ForbiddenError('Hanya anggota yang ditugaskan dapat mengirim tugas yang sedang dikerjakan untuk review.');
             }
         } else {
@@ -213,11 +221,28 @@ export const update = async (req, res, next) => {
             throw new ForbiddenError('Anda tidak berwenang memindahkan tugas ke divisi ini.');
         }
         const assigneeId = assigned_to === undefined ? task.assigned_to : assigned_to || null;
+        if (task.status === 'review' && assigned_to !== undefined && String(assigneeId || '') !== String(task.assigned_to || '')) {
+            throw new ConflictError('Pelaksana tugas tidak dapat diubah saat tugas sedang dalam tahap review.');
+        }
+        if (req.user.base_role !== 'admin' && task.assigned_to && String(task.assigned_to) === String(req.user.id)) {
+            if (poin !== undefined && Number(poin) !== Number(task.poin)) {
+                throw new ForbiddenError('Anda tidak dapat mengubah poin tugas milik sendiri.');
+            }
+            if (assigned_to !== undefined && String(assigneeId || '') !== String(task.assigned_to)) {
+                throw new ForbiddenError('Anda tidak dapat mengalihkan tugas milik sendiri tanpa persetujuan Admin.');
+            }
+        }
         if (['in_progress', 'review', 'done'].includes(task.status) && !assigneeId) {
             throw new ConflictError('Tugas yang sedang dikerjakan atau selesai harus tetap memiliki pelaksana.');
         }
         if (assigneeId) {
             const assignee = await tasksService.getAssignee(assigneeId);
+            if (!isAssignableTaskMember(assignee)) {
+                throw new ForbiddenError('Akun Admin tidak dapat menerima penugasan; tugas hanya diberikan kepada anggota aktif.');
+            }
+            if (req.user.base_role !== 'admin' && assigned_to !== undefined && String(assigneeId) === String(req.user.id) && String(task.assigned_to || '') !== String(req.user.id)) {
+                throw new ForbiddenError('Ketua divisi tidak dapat menugaskan tugas ke diri sendiri.');
+            }
             if (!isTaskAssigneeInDivision(assignee, targetDivisionId)) {
                 throw new ForbiddenError('Tugas hanya dapat diberikan kepada anggota divisi yang sama.');
             }
