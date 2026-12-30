@@ -3,11 +3,28 @@ import { ForbiddenError } from '../../shared/errors.js';
 
 const agendasService = new AgendasService();
 
+const CROSS_DIVISION_AGENDA_PERMS = ['staf_kantor', 'staf_alat', 'sdm', 'staf_sosmed'];
+
+function hasCrossDivisionAgendaAccess(user) {
+    if (user?.base_role === 'admin') return true;
+    const perms = user?.dynamic_permissions || [];
+    return CROSS_DIVISION_AGENDA_PERMS.some((p) => perms.includes(p));
+}
+
 function getKetuaDivisionId(user) {
     const permTarget = (user?.permissions || []).find(
         (p) => p.permission === 'ketua_divisi' && p.target_id
     )?.target_id;
     return permTarget || user?.divisi_id || null;
+}
+
+function getReadableDivisionIds(user) {
+    const ids = new Set();
+    if (user?.divisi_id) ids.add(user.divisi_id);
+    for (const p of user?.permissions || []) {
+        if (p.permission === 'ketua_divisi' && p.target_id) ids.add(p.target_id);
+    }
+    return [...ids];
 }
 
 export const list = async (req, res, next) => {
@@ -16,7 +33,7 @@ export const list = async (req, res, next) => {
         const result = await agendasService.list({
             from: req.query.from,
             to: req.query.to,
-            divisiId: getKetuaDivisionId(req.user),
+            divisiIds: getReadableDivisionIds(req.user),
             isAdmin,
         });
         res.json({ success: true, data: result.data, pagination: { total: result.total } });
@@ -27,10 +44,10 @@ export const list = async (req, res, next) => {
 
 export const create = async (req, res, next) => {
     try {
-        const isAdmin = req.user.base_role === 'admin';
+        const canTargetAnyDivision = hasCrossDivisionAgendaAccess(req.user);
         let targetDivisiId = req.body.divisi_id || null;
 
-        if (!isAdmin) {
+        if (!canTargetAnyDivision) {
             const scopedDiv = getKetuaDivisionId(req.user);
             if (!scopedDiv) {
                 throw new ForbiddenError('Anda belum tergabung di divisi mana pun untuk membuat agenda.');
@@ -65,16 +82,19 @@ export const create = async (req, res, next) => {
 export const update = async (req, res, next) => {
     try {
         const isAdmin = req.user.base_role === 'admin';
+        const isCrossStaff = hasCrossDivisionAgendaAccess(req.user);
         const existing = await agendasService.getById(req.params.id);
 
         if (!isAdmin) {
             const scopedDiv = getKetuaDivisionId(req.user);
-            if (!existing.divisi_id || existing.divisi_id !== scopedDiv) {
-                throw new ForbiddenError('Anda hanya dapat mengubah agenda milik divisi Anda sendiri.');
+            const ownsDivision = Boolean(existing.divisi_id && existing.divisi_id === scopedDiv);
+            const isCreatorStaff = isCrossStaff && existing.created_by === req.user.id;
+            if (!ownsDivision && !isCreatorStaff) {
+                throw new ForbiddenError('Anda hanya dapat mengubah agenda yang Anda buat atau milik divisi Anda sendiri.');
             }
         }
 
-        const nextDivisiId = isAdmin
+        const nextDivisiId = isCrossStaff
             ? (req.body.divisi_id !== undefined ? req.body.divisi_id : undefined)
             : getKetuaDivisionId(req.user);
 
@@ -97,12 +117,15 @@ export const update = async (req, res, next) => {
 export const remove = async (req, res, next) => {
     try {
         const isAdmin = req.user.base_role === 'admin';
+        const isCrossStaff = hasCrossDivisionAgendaAccess(req.user);
         const existing = await agendasService.getById(req.params.id);
 
         if (!isAdmin) {
             const scopedDiv = getKetuaDivisionId(req.user);
-            if (!existing.divisi_id || existing.divisi_id !== scopedDiv) {
-                throw new ForbiddenError('Anda hanya dapat menghapus agenda milik divisi Anda sendiri.');
+            const ownsDivision = Boolean(existing.divisi_id && existing.divisi_id === scopedDiv);
+            const isCreatorStaff = isCrossStaff && existing.created_by === req.user.id;
+            if (!ownsDivision && !isCreatorStaff) {
+                throw new ForbiddenError('Anda hanya dapat menghapus agenda yang Anda buat atau milik divisi Anda sendiri.');
             }
         }
 

@@ -7,9 +7,11 @@ import { createAgendaValidation, updateAgendaValidation } from './agendas.valida
 
 const router = Router();
 
+const AGENDA_MANAGER_PERMS = ['ketua_divisi', 'staf_kantor', 'staf_alat', 'sdm', 'staf_sosmed'];
+
 router.get('/', authGuard, AgendasController.list);
-router.post('/', authGuard, permissionGuard('ketua_divisi'), validate(createAgendaValidation), AgendasController.create);
-router.put('/:id', authGuard, permissionGuard('ketua_divisi'), validate(updateAgendaValidation), AgendasController.update);
-router.delete('/:id', authGuard, permissionGuard('ketua_divisi'), AgendasController.remove);
+router.post('/', authGuard, permissionGuard(...AGENDA_MANAGER_PERMS), validate(createAgendaValidation), AgendasController.create);
+router.put('/:id', authGuard, permissionGuard(...AGENDA_MANAGER_PERMS), validate(updateAgendaValidation), AgendasController.update);
+router.delete('/:id', authGuard, permissionGuard(...AGENDA_MANAGER_PERMS), AgendasController.remove);
 
 export default router;

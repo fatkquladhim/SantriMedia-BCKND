@@ -53,6 +53,9 @@ function hasRole(user, required) {
     if (user.base_role === 'admin') return true;
     if (required === 'admin') return false;
     const perms = new Set(user.dynamic_permissions || []);
+    if (Array.isArray(required)) {
+        return required.some((r) => perms.has(r));
+    }
     return perms.has(required);
 }
 
@@ -935,33 +938,39 @@ const TOOL_CATALOG = [
     {
         name: 'create_agenda',
         kind: 'write',
-        permission: 'ketua_divisi',
-        description: 'Menambahkan agenda kegiatan baru ke Kalender Agenda Bulanan.',
+        permission: ['ketua_divisi', 'staf_kantor', 'staf_alat', 'sdm', 'staf_sosmed'],
+        description: 'Menambahkan agenda kegiatan baru ke Kalender Agenda Bulanan (mendukung target khusus divisi atau global).',
         parameters: {
             type: 'object',
             required: ['judul', 'mulai_at'],
             properties: {
                 judul: { type: 'string', description: 'Judul agenda' },
-                kategori: { type: 'string', enum: ['kegiatan', 'rapat', 'liputan', 'deadline', 'lainnya'], description: 'Kategori agenda' },
+                kategori: { type: 'string', enum: ['kegiatan', 'rapat', 'liputan', 'workshop', 'lainnya'], description: 'Kategori agenda' },
                 mulai_at: { type: 'string', description: 'Waktu mulai ISO 8601' },
-                selesai_at: { type: 'string', description: 'Waktu selesai ISO 8601 (opsional)' },
+                selesai_at: { type: 'string', description: 'Waktu selesai ISO 8601 (opsional, untuk acara multi-hari)' },
                 lokasi: { type: 'string', description: 'Lokasi kegiatan (opsional)' },
                 deskripsi: { type: 'string', description: 'Keterangan agenda (opsional)' },
+                divisi_id: { type: 'string', description: 'UUID divisi target (kosongkan untuk semua anggota; khusus Admin/Staf)' },
             },
         },
         summarize(args) {
             return `Tambah agenda "${args.judul}" pada ${args.mulai_at}${args.lokasi ? ` di ${args.lokasi}` : ''}.`;
         },
         async execute(user, args) {
-            const allowedDivIds = user.base_role === 'admin' ? null : resolveKetuaDivisiIds(user);
+            const isCrossStaff = user.base_role === 'admin'
+                || ['staf_kantor', 'staf_alat', 'sdm', 'staf_sosmed'].some((p) => (user.dynamic_permissions || []).includes(p));
+            const allowedDivIds = isCrossStaff ? null : resolveKetuaDivisiIds(user);
+            const targetDivisiId = isCrossStaff
+                ? (args.divisi_id ? assertUuid(args.divisi_id, 'divisi_id') : null)
+                : (allowedDivIds?.[0] || user.divisi_id || null);
             const created = await agendasService.create({
                 judul: String(args.judul || '').trim().slice(0, 160),
-                kategori: ['kegiatan', 'rapat', 'liputan', 'deadline', 'lainnya'].includes(args.kategori) ? args.kategori : 'kegiatan',
+                kategori: ['kegiatan', 'rapat', 'liputan', 'workshop', 'lainnya'].includes(args.kategori) ? args.kategori : 'kegiatan',
                 mulai_at: assertIsoDate(args.mulai_at, 'mulai_at'),
                 selesai_at: args.selesai_at ? assertIsoDate(args.selesai_at, 'selesai_at') : null,
                 lokasi: args.lokasi ? String(args.lokasi).trim().slice(0, 160) : null,
                 deskripsi: args.deskripsi ? String(args.deskripsi).trim().slice(0, 1000) : null,
-                divisi_id: user.base_role === 'admin' ? null : (allowedDivIds?.[0] || user.divisi_id || null),
+                divisi_id: targetDivisiId,
             }, user, { notifyMembers: true });
             return { message: `Agenda "${created.judul}" berhasil ditambahkan ke Kalender.`, agenda_id: created.id };
         },
@@ -969,7 +978,7 @@ const TOOL_CATALOG = [
     {
         name: 'update_agenda',
         kind: 'write',
-        permission: 'ketua_divisi',
+        permission: ['ketua_divisi', 'staf_kantor', 'staf_alat', 'sdm', 'staf_sosmed'],
         description: 'Mengubah detail agenda pada Kalender Agenda Bulanan.',
         parameters: {
             type: 'object',
@@ -977,7 +986,7 @@ const TOOL_CATALOG = [
             properties: {
                 agenda_id: { type: 'string', description: 'UUID agenda dari list_agendas' },
                 judul: { type: 'string' },
-                kategori: { type: 'string', enum: ['kegiatan', 'rapat', 'liputan', 'deadline', 'lainnya'] },
+                kategori: { type: 'string', enum: ['kegiatan', 'rapat', 'liputan', 'workshop', 'lainnya'] },
                 mulai_at: { type: 'string' },
                 selesai_at: { type: 'string' },
                 lokasi: { type: 'string' },
@@ -993,12 +1002,12 @@ const TOOL_CATALOG = [
             if (user.base_role !== 'admin') {
                 const allowedDivIds = resolveKetuaDivisiIds(user);
                 if (existing.created_by !== user.id && (!existing.divisi_id || !allowedDivIds.includes(existing.divisi_id))) {
-                    throw new ForbiddenError('Anda hanya dapat mengubah agenda milik divisi Anda sendiri.');
+                    throw new ForbiddenError('Anda hanya dapat mengubah agenda yang Anda buat atau milik divisi Anda sendiri.');
                 }
             }
             const patch = {};
             if (args.judul !== undefined) patch.judul = String(args.judul).trim().slice(0, 160);
-            if (args.kategori && ['kegiatan', 'rapat', 'liputan', 'deadline', 'lainnya'].includes(args.kategori)) patch.kategori = args.kategori;
+            if (args.kategori && ['kegiatan', 'rapat', 'liputan', 'workshop', 'lainnya'].includes(args.kategori)) patch.kategori = args.kategori;
             if (args.mulai_at !== undefined) patch.mulai_at = assertIsoDate(args.mulai_at, 'mulai_at');
             if (args.selesai_at !== undefined) patch.selesai_at = args.selesai_at ? assertIsoDate(args.selesai_at, 'selesai_at') : null;
             if (args.lokasi !== undefined) patch.lokasi = args.lokasi ? String(args.lokasi).trim().slice(0, 160) : null;
@@ -1010,7 +1019,7 @@ const TOOL_CATALOG = [
     {
         name: 'delete_agenda',
         kind: 'write',
-        permission: 'ketua_divisi',
+        permission: ['ketua_divisi', 'staf_kantor', 'staf_alat', 'sdm', 'staf_sosmed'],
         description: 'Menghapus agenda dari Kalender Agenda Bulanan.',
         parameters: {
             type: 'object',

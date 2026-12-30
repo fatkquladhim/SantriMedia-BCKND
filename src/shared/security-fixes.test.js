@@ -479,6 +479,57 @@ test('AgendasController blocks ketua_divisi from mutating global or other-divisi
     }
 });
 
+test('AgendasController allows cross-division staff (staf_kantor/sdm/staf_alat/staf_sosmed) to create division-targeted agendas', async () => {
+    const originalFrom = supabaseAdmin.from;
+    let insertedPayload = null;
+    supabaseAdmin.from = (table) => {
+        if (table === 'agendas') {
+            return {
+                insert: (payload) => {
+                    insertedPayload = payload;
+                    return {
+                        select: () => ({
+                            single: async () => ({
+                                data: { id: 'ag-cyber', ...payload, divisi: { id: 'div-cyber', nama: 'Cyber' } },
+                                error: null,
+                            }),
+                        }),
+                    };
+                },
+            };
+        }
+        return { select: () => ({ eq: () => ({ neq: () => ({ eq: async () => ({ data: [], error: null }) }) }) }) };
+    };
+
+    const stafKantorUser = { id: 'staf-1', base_role: 'user', divisi_id: 'div-video', dynamic_permissions: ['staf_kantor'] };
+    let statusCode = null;
+    let responseBody = null;
+    try {
+        await createAgenda(
+            {
+                body: {
+                    judul: 'Kumpul Anggota Cyber di MM',
+                    divisi_id: 'div-cyber',
+                    mulai_at: '2027-01-01T15:00:00.000Z',
+                    lokasi: 'MM',
+                    notify_members: false,
+                },
+                user: stafKantorUser,
+            },
+            {
+                status(code) { statusCode = code; return this; },
+                json(body) { responseBody = body; return this; },
+            },
+            (err) => { throw err; }
+        );
+        assert.equal(statusCode, 201);
+        assert.equal(insertedPayload.divisi_id, 'div-cyber');
+        assert.equal(responseBody?.data?.divisi?.nama, 'Cyber');
+    } finally {
+        supabaseAdmin.from = originalFrom;
+    }
+});
+
 
 test('UsersController.updateMe blocks self-service divisi_id change after onboarding', async () => {
     let errCaught = null;

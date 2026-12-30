@@ -5,27 +5,35 @@ import { AppError, NotFoundError } from '../../shared/errors.js';
 const AGENDA_SELECT = '*, divisi:divisi_id(id, nama), creator:created_by(id, full_name, avatar_url)';
 
 export class AgendasService {
-    async list({ from, to, divisiId, isAdmin }) {
+    async list({ from, to, divisiId, divisiIds, isAdmin }) {
         let query = supabaseAdmin
             .from('agendas')
             .select(AGENDA_SELECT, { count: 'exact' });
 
-        if (from) {
-            const fromMs = Date.parse(String(from));
-            if (!Number.isNaN(fromMs)) {
-                query = query.gte('mulai_at', new Date(fromMs).toISOString());
-            }
-        }
-        if (to) {
-            const toMs = Date.parse(String(to));
-            if (!Number.isNaN(toMs)) {
-                query = query.lte('mulai_at', new Date(toMs).toISOString());
-            }
+        const fromMs = from ? Date.parse(String(from)) : NaN;
+        const toMs = to ? Date.parse(String(to)) : NaN;
+        const fromIso = !Number.isNaN(fromMs) ? new Date(fromMs).toISOString() : null;
+        const toIso = !Number.isNaN(toMs) ? new Date(toMs).toISOString() : null;
+
+        // Mendukung agenda multi-hari (mis. Harlah 3 hari 3 malam): tampilkan jika mulai atau masih berlangsung pada rentang tanggal.
+        if (fromIso && toIso) {
+            query = query
+                .lte('mulai_at', toIso)
+                .or(`mulai_at.gte.${fromIso},selesai_at.gte.${fromIso}`);
+        } else if (fromIso) {
+            query = query.or(`mulai_at.gte.${fromIso},selesai_at.gte.${fromIso}`);
+        } else if (toIso) {
+            query = query.lte('mulai_at', toIso);
         }
 
         if (!isAdmin) {
-            if (divisiId) {
-                query = query.or(`divisi_id.is.null,divisi_id.eq.${divisiId}`);
+            const scopedIds = Array.isArray(divisiIds) && divisiIds.length > 0
+                ? divisiIds
+                : (divisiId ? [divisiId] : []);
+            if (scopedIds.length === 1) {
+                query = query.or(`divisi_id.is.null,divisi_id.eq.${scopedIds[0]}`);
+            } else if (scopedIds.length > 1) {
+                query = query.or(`divisi_id.is.null,divisi_id.in.(${scopedIds.join(',')})`);
             } else {
                 query = query.is('divisi_id', null);
             }
