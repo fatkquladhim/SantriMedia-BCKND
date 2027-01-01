@@ -198,6 +198,7 @@ test('buildKangAhmadSystemPrompt enforces natural greetings, consistent naming, 
         { role_label: 'Ketua Divisi', scope_summary: 'Data divisi Anda' },
         { tone: 'santri_ramah', format: 'otomatis', length: 'sedang', custom_instructions: '' }
     );
+    assert.match(prompt, /Kang Nur/);
     assert.match(prompt, /Wa'alaikumussalam/);
     assert.match(prompt, /Bapak\/Ibu/);
     assert.match(prompt, /em dash/i);

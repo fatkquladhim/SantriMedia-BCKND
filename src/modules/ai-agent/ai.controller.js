@@ -56,7 +56,7 @@ export const getPreferences = async (req, res, next) => {
 export const updatePreferences = async (req, res, next) => {
     try {
         const saved = await assistantService.updatePreferences(req.user.id, req.body || {});
-        return ApiResponse.success(res, saved, 'Preferensi output Kang Ahmad tersimpan');
+        return ApiResponse.success(res, saved, 'Preferensi output Kang Nur tersimpan');
     } catch (err) { next(err); }
 };
 

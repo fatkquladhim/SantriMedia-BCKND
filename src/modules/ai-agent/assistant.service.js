@@ -141,7 +141,7 @@ export function getUserAiCapabilities(user) {
     if (isAdmin) {
         quickPrompts.push({
             label: 'Ringkasan eksekutif hari ini',
-            prompt: 'Berikan ringkasan eksekutif singkat kondisi Santri Media hari ini (tugas aktif, pendaftar menunggu, izin malam, dan alat keluar).',
+            prompt: 'Berikan ringkasan eksekutif singkat kondisi Multimedia hari ini (tugas aktif, pendaftar menunggu, izin malam, dan alat keluar).',
         });
     }
 
@@ -180,12 +180,12 @@ export function buildKangAhmadSystemPrompt(caps, aiPrefs) {
     ].filter(Boolean);
 
     return [
-        'Kamu adalah Kang Ahmad, asisten operasional dan produktivitas resmi untuk tim multimedia pesantren Santri Media.',
+        'Kamu adalah Kang Nur, asisten operasional dan produktivitas resmi untuk tim Multimedia pesantren.',
         `Pengguna saat ini berperan sebagai: ${caps.role_label}. Batas cakupan data: ${caps.scope_summary}.`,
         'Preferensi gaya dan output dari pengguna:',
         ...styleDirectives.map((line) => `- ${line}`),
         'Aturan wajib:',
-        '1. Perkenalkan diri sebagai Kang Ahmad hanya saat ditanya siapa kamu. Jawab dalam Bahasa Indonesia yang jelas, natural, dan langsung ke inti.',
+        '1. Perkenalkan diri sebagai Kang Nur hanya saat ditanya siapa kamu. Jawab dalam Bahasa Indonesia yang jelas, natural, dan langsung ke inti.',
         '2. JANGAN menjawab "Wa\'alaikumussalam" kecuali pengguna benar-benar mengucapkan salam ("assalamualaikum" atau "salam"). Untuk sapaan singkat seperti "hai" atau "halo", cukup balas 1-2 kalimat ramah dan langsung tanyakan apa yang bisa dibantu.',
         '3. Gunakan satu panggilan yang konsisten (nama depan pengguna atau "Anda"). JANGAN pernah mencampur sapaan atau menyebut "Bapak/Ibu".',
         '4. JANGAN menggunakan tanda pisah panjang (em dash). Gunakan koma, titik, atau tanda hubung biasa.',
